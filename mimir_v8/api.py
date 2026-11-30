@@ -2393,15 +2393,22 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         """Human approval: materialize the crystallized skill as a pattern fact."""
         from .crystallize import CrystalError, CrystalService
         from .schema import get_registered_agents
-        owner = (body or {}).get("owner_principal") or identity.principal_id
-        # Issue #99: the new fact is created in `owner`'s name, so the caller
-        # must be able to act as that principal, and an unknown owner is
-        # refused instead of being silently re-attributed to mentor.
-        if not identity.can_act_as(owner):
-            raise AuthError(
-                "cannot approve in another principal's name", 403, "owner_boundary")
-        if owner not in get_registered_agents():
-            raise HTTPException(422, f"owner_principal is not a registered agent: {owner}")
+        explicit_owner = (body or {}).get("owner_principal")
+        owner = explicit_owner or identity.principal_id
+        # Issue #99: an EXPLICIT owner_principal must be one the caller can act
+        # as and must be a registered agent -- it is refused, never silently
+        # re-attributed. With no owner given, a caller that is not itself a
+        # registered agent (admin / service token) keeps the documented
+        # default of mentor.
+        if explicit_owner:
+            if not identity.can_act_as(explicit_owner):
+                raise AuthError(
+                    "cannot approve in another principal's name", 403, "owner_boundary")
+            if explicit_owner not in get_registered_agents():
+                raise HTTPException(
+                    422, f"owner_principal is not a registered agent: {explicit_owner}")
+        elif owner not in get_registered_agents():
+            owner = "mentor"
         svc = CrystalService(context.store)
         try:
             return svc.approve(candidate_id, actor_principal=owner)

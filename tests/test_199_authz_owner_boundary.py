@@ -134,6 +134,11 @@ class TestCrystalApproveOwner(_Base):
         fid = self._cand_status()["crystal_fact_id"]
         self.assertEqual(self._fact_owner(fid), "quantmaster")
 
+    def test_omitted_owner_from_admin_defaults_to_mentor(self):
+        r = self.post("admin", "/v12/crystals/cr-199/approve")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self._fact_owner(self._cand_status()["crystal_fact_id"]), "mentor")
+
     def test_admin_may_approve_for_a_registered_owner(self):
         r = self.post("admin", "/v12/crystals/cr-199/approve",
                       {"owner_principal": "mentor"})
