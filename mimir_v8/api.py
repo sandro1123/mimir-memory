@@ -1127,6 +1127,21 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         if at_timestamp is not None and not _valid_iso_timestamp(at_timestamp):
             raise HTTPException(422, "at_timestamp must be an ISO-8601 string")
         edges = context.graph.history(entity_id, at_timestamp=at_timestamp)
+
+        def _readable(fact_id: str) -> bool:
+            return context.store.can_access(
+                fact_id, identity.principal_id, "read",
+                is_admin=identity.is_admin, roles=set(identity.roles),
+            )
+
+        # Issue #95: an edge is shown only if the caller may read its source
+        # fact and, for fact targets, the target fact. Denied and nonexistent
+        # entities both come back as an empty list (no existence probe).
+        edges = [
+            e for e in edges
+            if _readable(e["source_fact_id"])
+            and (e["target_type"] != "fact" or _readable(e["target_id"]))
+        ]
         return {
             "entity_id": entity_id,
             "at_timestamp": at_timestamp,
@@ -2284,7 +2299,16 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         """List conflict resolutions by status."""
         from .conflict import ConflictService
         svc = ConflictService(context.store)
-        return {"status": "ok", "conflicts": svc.list(status=status, limit=limit)}
+
+        def _can_read(fact_id: str) -> bool:
+            return context.store.can_access(
+                fact_id, identity.principal_id, "read",
+                is_admin=identity.is_admin, roles=set(identity.roles),
+            )
+
+        # Issue #94: only conflicts whose both facts the caller may read.
+        return {"status": "ok", "conflicts": svc.list(
+            status=status, limit=limit, can_read=_can_read)}
 
     @app.post("/v12/conflicts/{conflict_id}/resolve")
     def conflict_resolve(conflict_id: str, body: dict,
