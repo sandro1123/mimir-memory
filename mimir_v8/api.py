@@ -2310,6 +2310,26 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return {"status": "ok", "conflicts": svc.list(
             status=status, limit=limit, can_read=_can_read)}
 
+    def _require_conflict_write(conflict_id: str, identity: Principal) -> None:
+        """Issue #94 (same family): resolve/dismiss mutate both facts' fate, so
+        the caller needs write on BOTH. A denied caller gets exactly the
+        response of an unknown conflict -- no fact ids, no state leak."""
+        from contextlib import closing
+        with closing(context.store.connect()) as connection:
+            row = connection.execute(
+                "SELECT fact_id_a, fact_id_b FROM conflict_resolutions WHERE conflict_id=?",
+                (conflict_id,),
+            ).fetchone()
+        allowed = row is not None and all(
+            context.store.can_access(
+                fid, identity.principal_id, "write",
+                is_admin=identity.is_admin, roles=set(identity.roles),
+            )
+            for fid in (row["fact_id_a"], row["fact_id_b"])
+        )
+        if not allowed:
+            raise HTTPException(409, f"unknown conflict: {conflict_id}")
+
     @app.post("/v12/conflicts/{conflict_id}/resolve")
     def conflict_resolve(conflict_id: str, body: dict,
                          identity: Principal = Depends(scoped("manage"))):
@@ -2319,6 +2339,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         reason = (body or {}).get("reason", "")
         if not winner:
             raise HTTPException(422, "winner_fact_id is required")
+        _require_conflict_write(conflict_id, identity)
         svc = ConflictService(context.store)
         try:
             return svc.resolve(conflict_id, winner, reason=reason,
@@ -2332,6 +2353,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         """Close a conflict without changing fact status."""
         from .conflict import ConflictService, ConflictResolutionError
         reason = (body or {}).get("reason", "")
+        _require_conflict_write(conflict_id, identity)
         svc = ConflictService(context.store)
         try:
             return svc.dismiss(conflict_id, reason=reason,

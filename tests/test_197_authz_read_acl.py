@@ -62,7 +62,7 @@ class _Base(unittest.TestCase):
         token_path.write_text(json.dumps({"principals": [
             {"id": pid,
              "token_sha256": hashlib.sha256(tok.encode("utf-8")).hexdigest(),
-             "scopes": ["read"],
+             "scopes": ["read", "manage"],
              "roles": ["admin"] if pid == "admin" else [],
              "admin": pid == "admin"}
             for pid, tok in TOKENS.items()
@@ -171,6 +171,86 @@ class TestGraphHistoryAcl(_Base):
         missing = self._history("jarvis", entity_id="no-such-entity").json()
         self.assertEqual(denied["edges"], missing["edges"])
         self.assertEqual(set(denied), set(missing))
+
+
+class TestConflictMutateAcl(_Base):
+    """resolve/dismiss: same family as #94 (error text leaked fact ids, and any
+    manage token could flip other principals' facts)."""
+
+    def setUp(self):
+        super().setUp()
+        with self.store.transaction() as c:
+            c.execute(
+                """INSERT INTO conflict_resolutions
+                (conflict_id, fact_id_a, fact_id_b, similarity, conflict_type,
+                 status, created_at)
+                VALUES ('c-197m', ?, ?, 0.9, 'near_duplicate', 'open',
+                        '2026-11-30T00:00:00+00:00')""",
+                (self.fact_a, self.fact_b),
+            )
+
+    def post(self, principal, action, body):
+        return self.client.post(
+            f"/v12/conflicts/c-197m/{action}", json=body,
+            headers={"Authorization": f"Bearer {TOKENS[principal]}"})
+
+    def _state(self):
+        with self.store.transaction() as c:
+            conflict = c.execute(
+                "SELECT status FROM conflict_resolutions WHERE conflict_id='c-197m'"
+            ).fetchone()["status"]
+            facts = {r["fact_id"]: r["status"] for r in c.execute(
+                "SELECT fact_id, status FROM facts").fetchall()}
+        return conflict, facts
+
+    def _assert_untouched(self):
+        conflict, facts = self._state()
+        self.assertEqual(conflict, "open")
+        self.assertEqual(facts[self.fact_a], "active")
+        self.assertEqual(facts[self.fact_b], "active")
+
+    def test_foreign_resolve_wrong_winner_does_not_leak_ids(self):
+        for who in ("jarvis", "quantmaster"):
+            r = self.post(who, "resolve", {"winner_fact_id": "guess"})
+            self.assertNotIn(self.fact_a, r.text, who)
+            self.assertNotIn(self.fact_b, r.text, who)
+            self.assertGreaterEqual(r.status_code, 400)
+        self._assert_untouched()
+
+    def test_foreign_resolve_cannot_flip_facts(self):
+        for who in ("jarvis", "quantmaster"):
+            r = self.post(who, "resolve", {"winner_fact_id": self.fact_a})
+            self.assertGreaterEqual(r.status_code, 400, who)
+        self._assert_untouched()
+
+    def test_foreign_dismiss_cannot_close(self):
+        for who in ("jarvis", "quantmaster"):
+            r = self.post(who, "dismiss", {"reason": "x"})
+            self.assertGreaterEqual(r.status_code, 400, who)
+        self._assert_untouched()
+
+    def test_denied_looks_same_as_nonexistent(self):
+        denied = self.client.post(
+            "/v12/conflicts/c-197m/dismiss", json={},
+            headers={"Authorization": f"Bearer {TOKENS['jarvis']}"})
+        missing = self.client.post(
+            "/v12/conflicts/no-such/dismiss", json={},
+            headers={"Authorization": f"Bearer {TOKENS['jarvis']}"})
+        self.assertEqual(denied.status_code, missing.status_code)
+        self.assertEqual(denied.json()["error"]["code"],
+                         missing.json()["error"]["code"])
+
+    def test_owner_can_resolve(self):
+        r = self.post("mentor", "resolve", {"winner_fact_id": self.fact_a})
+        self.assertEqual(r.status_code, 200, r.text)
+        conflict, facts = self._state()
+        self.assertEqual(conflict, "resolved")
+        self.assertEqual(facts[self.fact_b], "disputed")
+
+    def test_admin_can_dismiss(self):
+        r = self.post("admin", "dismiss", {"reason": "ok"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self._state()[0], "dismissed")
 
 
 if __name__ == "__main__":
