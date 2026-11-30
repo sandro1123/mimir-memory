@@ -16,13 +16,21 @@
 - **冲突 resolve / dismiss 要求对两侧事实有写权限** (#94 同族，独立审查发现) — 此前只要 `manage` scope 即可处理任何冲突，
   错误信息还会回显两侧 fact_id。现在无权限的调用者得到与“冲突不存在”完全相同的响应。
   测试：`tests/test_197_authz_read_acl.py`（16 项，修复前 10 项失败）。
+- **资产接口按事实 ACL 过滤** (#96, `/v12/facts/{id}/assets`) — 此前资产接口不校验调用者对该事实的权限，
+  且 `asset_ref` 可以写入会破坏向量嵌入的内容。现在按事实级 ACL 放行，并拒绝会破坏嵌入的 `asset_ref`。
+- **owner 边界** (#99, `fast_track`、`crystals/approve`) — 此前传入未注册的 owner 会被静默改写成 `mentor`。
+  现在未注册的 owner 直接拒绝；只有完全不传 `owner_principal` 时才沿用 `mentor` 默认值，admin 不传 owner 的既有行为不变。
+- **隔离租户墙覆盖存在性与规模** (#100) — 此前隔离租户（jarvis）仍能从计数和列表看出机群内数据的存在与规模。
+  `GET /v8/learning/status` 各表计数只统计调用者可代表的 owner，admin 看全量；`/v12/crystals`、`/v14/skills/candidates`、
+  `/v11/code/search`、`/v11/code/impact/{id}` 这几张没有 owner 列的表，对隔离租户一律返回空结果，机群内身份行为不变。
+  测试：`tests/test_200_authz_isolation_counts.py`（6 项，修复前 3 项失败）。
 - **抽取评估器回退模型链** (#91) — 主模型无返回时按序尝试 `MIMIR_EVALUATOR_FALLBACK_MODELS`，
   未设置时沿用 `MIMIR_GOVERNANCE_FALLBACK_MODELS`；解析失败不重试；`model_used` 记录实际应答的模型。
 - **Claude Code hook 尾读修复** (#90, issue #81) — 改为有上限的反向分块扫描，大 tool_result 不再把最近一轮对话挤出读取窗口。
 - **会话注入追加舰队注册表版本行** (#93) — 读取本机 `fleet info`，取不到或解析失败则不注入。
 - **Hermes mimir-system skill 入库** (#92) — 仅文档与脚本，不影响服务。
 
-**未包含**：#96、#97、#98、#99、#100 仍未修复。
+**未包含**：#97、#98 仍未修复（`/v12/evolve/report` 的指标问题归 #98）。
 
 **运维侧**：无 schema 迁移（仍为 21）。部署后评估器会自动沿用治理回退链，无需新增配置；
 Claude Code hook 与 Hermes skill 是仓库外的副本，要生效须另行同步。
