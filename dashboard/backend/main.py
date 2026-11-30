@@ -66,6 +66,7 @@ CODENAMES = {
     "1.9.3": "Connect More · 多源采集与断流告警",
     "1.9.4": "Unblock · 替换状态迁移上线",
     "1.9.5": "Tenant Wall · 隔离租户",
+    "1.9.6": "Read Wall · 读侧收口",
 }
 CODENAME_FALLBACK = "未登记（版本代号表缺此号）"
 

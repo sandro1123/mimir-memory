@@ -6,6 +6,29 @@
 
 ---
 
+## v1.9.6 — 2026-11-30 · Read Wall · 读侧收口
+
+- **冲突列表按事实 ACL 过滤** (#94, `GET /v12/conflicts`) — 此前任何 read token 都能拉到全库冲突两侧的事实正文，
+  包括 `personal` 域、`owner_only` 和跨越隔离租户的事实。现在只返回调用者对两侧事实都有读权限的冲突，
+  `limit` 在过滤后再截断；被拒的冲突不出现，也无法与“不存在”区分。
+- **图历史按边过滤** (#95, `GET /v13/graph/history`) — 此前任何 read token 可对任意 `entity_id` 拉出关系边，
+  拿到他人的 fact_id 与关系类型。现在每条边要求源事实可读，且目标为事实时目标也可读；被拒与不存在都返回空列表。
+- **冲突 resolve / dismiss 要求对两侧事实有写权限** (#94 同族，独立审查发现) — 此前只要 `manage` scope 即可处理任何冲突，
+  错误信息还会回显两侧 fact_id。现在无权限的调用者得到与“冲突不存在”完全相同的响应。
+  测试：`tests/test_197_authz_read_acl.py`（16 项，修复前 10 项失败）。
+- **抽取评估器回退模型链** (#91) — 主模型无返回时按序尝试 `MIMIR_EVALUATOR_FALLBACK_MODELS`，
+  未设置时沿用 `MIMIR_GOVERNANCE_FALLBACK_MODELS`；解析失败不重试；`model_used` 记录实际应答的模型。
+- **Claude Code hook 尾读修复** (#90, issue #81) — 改为有上限的反向分块扫描，大 tool_result 不再把最近一轮对话挤出读取窗口。
+- **会话注入追加舰队注册表版本行** (#93) — 读取本机 `fleet info`，取不到或解析失败则不注入。
+- **Hermes mimir-system skill 入库** (#92) — 仅文档与脚本，不影响服务。
+
+**未包含**：#96、#97、#98、#99、#100 仍未修复。
+
+**运维侧**：无 schema 迁移（仍为 21）。部署后评估器会自动沿用治理回退链，无需新增配置；
+Claude Code hook 与 Hermes skill 是仓库外的副本，要生效须另行同步。
+
+---
+
 ## v1.9.5 — 2026-11-27 · Tenant Wall · 隔离租户
 
 - **隔离租户** (`mimir_v8/auth.py` `ISOLATED_PRINCIPALS = {"jarvis"}`) — Jarvis 服务机群以外的人，与机群双向隔离。
