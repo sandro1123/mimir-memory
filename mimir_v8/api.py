@@ -1778,16 +1778,38 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             raise AuthError("retention cancellation requires admin", 403, "admin_required")
         return context.retention.cancel(retention_job_id, identity.principal_id, body.reason)
 
+    def _is_isolated_caller(identity: Principal) -> bool:
+        """Isolated tenants (auth.ISOLATED_PRINCIPALS) get nothing from fleet-wide
+        surfaces that carry no per-row owner (issue #100). Admin is exempt."""
+        from .auth import ISOLATED_PRINCIPALS
+        return (not identity.is_admin) and identity.principal_id in ISOLATED_PRINCIPALS
+
     @app.get("/v8/learning/status")
     def learning_status(identity: Principal = Depends(scoped("read"))):
+        # Issue #100: counts reveal existence and scale, so each caller only
+        # counts rows owned by a principal it can act as; admin sees all.
+        def visible(owner: str) -> bool:
+            return identity.is_admin or identity.can_act_as(owner)
+
+        def by_status(connection, table: str, owner_col: str) -> dict:
+            out: dict = {}
+            for status, owner in connection.execute(
+                    f"SELECT status, {owner_col} FROM {table}").fetchall():
+                if visible(owner):
+                    out[status] = out.get(status, 0) + 1
+            return out
+
         with contextlib.closing(context.store.connect()) as connection:
+            feedback_owners = [
+                r[0] for r in connection.execute(
+                    "SELECT submitted_by FROM learning_feedback").fetchall()]
             return {
                 "schema_version": SCHEMA_VERSION,
-                "candidates": dict(connection.execute("SELECT status, COUNT(*) FROM candidate_facts GROUP BY status").fetchall()),
-                "ingestion_runs": dict(connection.execute("SELECT status, COUNT(*) FROM ingestion_runs GROUP BY status").fetchall()),
-                "extraction_runs": dict(connection.execute("SELECT status, COUNT(*) FROM extraction_runs GROUP BY status").fetchall()),
-                "feedback": connection.execute("SELECT COUNT(*) FROM learning_feedback").fetchone()[0],
-                "retention_jobs": dict(connection.execute("SELECT status, COUNT(*) FROM retention_jobs GROUP BY status").fetchall()),
+                "candidates": by_status(connection, "candidate_facts", "proposed_owner_principal"),
+                "ingestion_runs": by_status(connection, "ingestion_runs", "requested_by"),
+                "extraction_runs": by_status(connection, "extraction_runs", "extractor_principal"),
+                "feedback": sum(1 for who in feedback_owners if visible(who)),
+                "retention_jobs": by_status(connection, "retention_jobs", "requested_by"),
             }
 
     @app.post("/v8/candidates", status_code=201)
@@ -2067,6 +2089,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     def fast_track_candidate(candidate_id: str, body: FastTrackBody,
                              identity: Principal = Depends(scoped("manage"))):
         from .candidates import CandidateService, ReviewCandidate
+        # Issue #99: same owner boundary as /v8/candidates/{id}/review.
+        require_candidate_owner(candidate_id, identity)
         svc = CandidateService(context.store)
         result = svc.review_candidate(
             ReviewCandidate(candidate_id=candidate_id, action="approve",
@@ -2234,7 +2258,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         """Search indexed code symbols (CodeGraph)."""
         from .symbolic_memory import SymbolicMemoryService
         svc = SymbolicMemoryService(context.store)
-        symbols = svc.search_code_symbols(q, limit=limit)
+        symbols = ([] if _is_isolated_caller(identity)
+                   else svc.search_code_symbols(q, limit=limit))
         return {"status": "ok", "query": q, "symbols": symbols, "count": len(symbols)}
 
     @app.get("/v11/code/impact/{symbol_id}")
@@ -2243,7 +2268,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         """Impact analysis: callers + callees of a code symbol."""
         from .symbolic_memory import SymbolicMemoryService
         svc = SymbolicMemoryService(context.store)
-        impact = svc.get_code_impact(symbol_id)
+        # Issue #100: an isolated tenant gets the answer for an unknown symbol.
+        impact = svc.get_code_impact("" if _is_isolated_caller(identity) else symbol_id)
         return {"status": "ok", **impact}
 
     # ── v12 EvolveMem: retrieval self-evolution ─────────────────────────
@@ -2381,7 +2407,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         from .crystallize import CrystalService
         svc = CrystalService(context.store)
         try:
-            return {"status": "ok", "candidates": svc.list(status=status, limit=limit)}
+            rows = svc.list(status=status, limit=limit)
+            return {"status": "ok",
+                    "candidates": [] if _is_isolated_caller(identity) else rows}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -2391,8 +2419,21 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         """Human approval: materialize the crystallized skill as a pattern fact."""
         from .crystallize import CrystalError, CrystalService
         from .schema import get_registered_agents
-        owner = (body or {}).get("owner_principal") or identity.principal_id
-        if owner not in get_registered_agents():
+        explicit_owner = (body or {}).get("owner_principal")
+        owner = explicit_owner or identity.principal_id
+        # Issue #99: an EXPLICIT owner_principal must be one the caller can act
+        # as and must be a registered agent -- it is refused, never silently
+        # re-attributed. With no owner given, a caller that is not itself a
+        # registered agent (admin / service token) keeps the documented
+        # default of mentor.
+        if explicit_owner:
+            if not identity.can_act_as(explicit_owner):
+                raise AuthError(
+                    "cannot approve in another principal's name", 403, "owner_boundary")
+            if explicit_owner not in get_registered_agents():
+                raise HTTPException(
+                    422, f"owner_principal is not a registered agent: {explicit_owner}")
+        elif owner not in get_registered_agents():
             owner = "mentor"
         svc = CrystalService(context.store)
         try:
@@ -2438,7 +2479,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         from .autoskill import AutoSkillService
         svc = AutoSkillService(context.store)
         return {"status": "ok",
-                "candidates": svc.compile_wiki_candidates()}
+                "candidates": ([] if _is_isolated_caller(identity)
+                               else svc.compile_wiki_candidates())}
 
     @app.post("/v14/skills/promote")
     def autoskill_promote(body: dict,
@@ -2515,6 +2557,13 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         if not kind or not ref:
             raise HTTPException(422, "asset_kind and asset_ref are required")
         svc = MultiModalService(context.store)
+        # Issue #96: attaching changes the fact's published surface, so the
+        # caller needs write on THIS fact. Denied looks like an unknown fact.
+        if not context.store.can_access(
+            fact_id, identity.principal_id, "write",
+            is_admin=identity.is_admin, roles=set(identity.roles),
+        ):
+            raise HTTPException(409, f"unknown fact: {fact_id}")
         try:
             return svc.attach(fact_id, kind, ref,
                               actor_principal=identity.principal_id)
@@ -2527,6 +2576,13 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         """List multi-modal assets attached to a fact."""
         from .multimodal import MultiModalService, asset_to_context
         svc = MultiModalService(context.store)
+        # Issue #96: a caller who cannot read the fact sees an empty list, the
+        # same answer as for an unknown fact (no existence or ref disclosure).
+        if not context.store.can_access(
+            fact_id, identity.principal_id, "read",
+            is_admin=identity.is_admin, roles=set(identity.roles),
+        ):
+            return {"status": "ok", "fact_id": fact_id, "assets": []}
         return {"status": "ok", "fact_id": fact_id,
                 "assets": asset_to_context(svc.list(fact_id))}
 
