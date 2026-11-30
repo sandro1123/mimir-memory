@@ -117,17 +117,30 @@ class ConflictService:
                     created += 1
         return {"status": "ok", "created": created, "existing": existing}
 
-    def list(self, status: str = "open", limit: int = 50) -> list[dict]:
+    def list(self, status: str = "open", limit: int = 50, *, can_read=None) -> list[dict]:
+        """List conflicts by status.
+
+        ``can_read(fact_id) -> bool`` is the caller's read check (issue #94). When
+        given, a conflict is returned only if the caller may read BOTH facts, and
+        the limit applies after that filter. ``None`` keeps the unfiltered
+        internal behaviour for service-side callers.
+        """
         if status not in ("open", "resolved", "dismissed"):
             raise ValueError("status must be open|resolved|dismissed")
+        sql_limit = limit if can_read is None else -1
         with closing(self.store.connect()) as connection:
             rows = connection.execute(
                 """SELECT * FROM conflict_resolutions
                 WHERE status=? ORDER BY created_at DESC LIMIT ?""",
-                (status, limit),
+                (status, sql_limit),
             ).fetchall()
         result = []
         for row in rows:
+            if can_read is not None:
+                if len(result) >= limit:
+                    break
+                if not (can_read(row["fact_id_a"]) and can_read(row["fact_id_b"])):
+                    continue
             item = dict(row)
             item["facts"] = {}
             for side in ("a", "b"):
