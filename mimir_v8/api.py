@@ -2515,6 +2515,13 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         if not kind or not ref:
             raise HTTPException(422, "asset_kind and asset_ref are required")
         svc = MultiModalService(context.store)
+        # Issue #96: attaching changes the fact's published surface, so the
+        # caller needs write on THIS fact. Denied looks like an unknown fact.
+        if not context.store.can_access(
+            fact_id, identity.principal_id, "write",
+            is_admin=identity.is_admin, roles=set(identity.roles),
+        ):
+            raise HTTPException(409, f"unknown fact: {fact_id}")
         try:
             return svc.attach(fact_id, kind, ref,
                               actor_principal=identity.principal_id)
@@ -2527,6 +2534,13 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         """List multi-modal assets attached to a fact."""
         from .multimodal import MultiModalService, asset_to_context
         svc = MultiModalService(context.store)
+        # Issue #96: a caller who cannot read the fact sees an empty list, the
+        # same answer as for an unknown fact (no existence or ref disclosure).
+        if not context.store.can_access(
+            fact_id, identity.principal_id, "read",
+            is_admin=identity.is_admin, roles=set(identity.roles),
+        ):
+            return {"status": "ok", "fact_id": fact_id, "assets": []}
         return {"status": "ok", "fact_id": fact_id,
                 "assets": asset_to_context(svc.list(fact_id))}
 

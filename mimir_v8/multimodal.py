@@ -62,6 +62,12 @@ class MultiModalService:
             raise AssetError(f"unsupported asset_kind: {asset_kind!r}")
         if not asset_ref or not asset_ref.strip():
             raise AssetError("asset_ref is required")
+        # Issue #96: asset_ref is spliced into Obsidian embed syntax
+        # (![[...]]); refuse anything that could close or reopen it, and
+        # control characters (newline, NUL) that could inject extra lines.
+        if "[[" in asset_ref or "]]" in asset_ref or any(
+                ord(ch) < 32 or ord(ch) == 127 for ch in asset_ref):
+            raise AssetError("asset_ref contains forbidden characters")
         now = utc_now()
         asset_id = new_id()
         with self.store.transaction() as connection:
