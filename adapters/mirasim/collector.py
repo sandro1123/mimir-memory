@@ -265,6 +265,37 @@ def collect(chat_dir: Path, cursor: dict[str, int], *, now: datetime, send, dry_
     return report
 
 
+def save_run_state(path: Path, status: str, sent_messages: int) -> None:
+    """Atomic, content-free completed-run evidence; never stores exception text."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"status": status, "finished_at": datetime.now(timezone.utc).isoformat(),
+                       "sent_messages": sent_messages}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _collect_once(args):
+    token = "" if args.dry_run else args.token_file.read_text(encoding="utf-8").strip()
+    if not args.dry_run and not token:
+        raise ValueError("empty token")
+    cursor = load_cursor(args.state)
+    with tempfile.TemporaryDirectory(prefix="mirasim-") as tmp:
+        chat_dir = Path(args.local_chat) if args.local_chat else Path(tmp)
+        if not args.local_chat:
+            fetch(args.remote, args.remote_chat, chat_dir)
+        report = collect(chat_dir, cursor, now=datetime.now(timezone.utc), dry_run=args.dry_run,
+                         send=lambda env: post(args.base_url, token, env))
+    if not args.dry_run:
+        save_cursor(args.state, cursor)
+    return report
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--remote", default=os.environ.get("MIRASIM_REMOTE", DEFAULT_REMOTE))
@@ -274,34 +305,29 @@ def main(argv=None) -> int:
     parser.add_argument("--token-file", type=Path, default=Path(os.environ.get("MIRASIM_TOKEN_FILE", DEFAULT_TOKEN)))
     parser.add_argument("--base-url", default=os.environ.get("MIMIR_V8_URL", "http://127.0.0.1:8456"))
     parser.add_argument("--dry-run", action="store_true", help="report what would be sent; send nothing")
+    parser.add_argument("--run-state", type=Path,
+                        default=os.environ.get("MIRASIM_RUN_STATE") or None)
     args = parser.parse_args(argv)
-
-    token = ""
+    run_state = args.run_state or args.state.with_suffix(".run.json")
+    try:
+        report = _collect_once(args)
+    except Exception:  # noqa: BLE001 - CLI boundary must replace stale success without leaking errors
+        if not args.dry_run:
+            try:
+                save_run_state(run_state, "error", 0)
+            except OSError:
+                print("run_state_write_failed", file=sys.stderr)
+        print(json.dumps({"status": "error", "error": "collector_failed"}))
+        return 2
+    status = "error" if report["failed"] else "ok"
     if not args.dry_run:
         try:
-            token = args.token_file.read_text(encoding="utf-8").strip()
-        except OSError as exc:
-            print(f"error: cannot read token file {args.token_file}: {exc}", file=sys.stderr)
+            save_run_state(run_state, status, report["sent_messages"] if status == "ok" else 0)
+        except OSError:
+            print("run_state_write_failed", file=sys.stderr)
             return 2
-    cursor = load_cursor(args.state)
-    now = datetime.now(timezone.utc)
-    with tempfile.TemporaryDirectory(prefix="mirasim-") as tmp:
-        if args.local_chat:
-            chat_dir = Path(args.local_chat)
-        else:
-            chat_dir = Path(tmp)
-            try:
-                fetch(args.remote, args.remote_chat, chat_dir)
-            except (subprocess.SubprocessError, OSError) as exc:
-                # X1E asleep or away from home: skip quietly, the next run catches up.
-                print(json.dumps({"status": "skipped", "reason": f"fetch failed: {exc}"[:240]}))
-                return 0
-        report = collect(chat_dir, cursor, now=now, dry_run=args.dry_run,
-                         send=lambda env: post(args.base_url, token, env))
-    if not args.dry_run:
-        save_cursor(args.state, cursor)
-    report["status"] = "dry_run" if args.dry_run else ("error" if report["failed"] else "ok")
-    print(json.dumps(report, ensure_ascii=False))
+    print(json.dumps({"status": "dry_run" if args.dry_run else status,
+                      "sent_messages": report["sent_messages"], "failed": len(report["failed"])}))
     return 1 if report["failed"] else 0
 
 
