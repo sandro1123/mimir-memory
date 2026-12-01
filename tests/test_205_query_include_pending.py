@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import itertools
 import json
@@ -25,7 +26,8 @@ from fastapi.testclient import TestClient
 
 from mimir_v8.api import ServiceContext, create_app
 from mimir_v8.auth import TokenStore
-from mimir_v8.pending_recall import PENDING_WINDOW_HOURS, default_read_allowed
+from mimir_v8 import pending_recall
+from mimir_v8.pending_recall import MAX_TERMS, PENDING_WINDOW_HOURS, _terms, default_read_allowed
 from mimir_v8.query import QueryKernel
 from mimir_v8.schema import CreateFact, register_agent, reset_dynamic_registry
 from mimir_v8.store import CanonicalStore, new_id
@@ -228,6 +230,55 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestBoundedWork(_Base):
+    """Review HIGH: the returned count was capped but the scan and scoring were not."""
+
+    def test_long_query_expands_to_bounded_terms(self):
+        self.assertLessEqual(len(_terms("迁" * 5000 + "移" * 5000)), MAX_TERMS)
+        self.assertLessEqual(len(_terms("".join(chr(0x4E00 + i) for i in range(10000)))), MAX_TERMS)
+
+    def test_each_source_scans_only_the_newest_rows(self):
+        old = pending_recall.PENDING_SCAN_LIMIT
+        pending_recall.PENDING_SCAN_LIMIT = 2
+        try:
+            for _ in range(3):
+                _candidate(self.store, "thor")
+                _message(self.store, "thor")
+            items = self.fx.query("thor", include_pending=True, limit=50)["pending"]["items"]
+        finally:
+            pending_recall.PENDING_SCAN_LIMIT = old
+        kinds = [i["kind"] for i in items]
+        self.assertEqual((kinds.count("candidate"), kinds.count("conversation")), (2, 2))
+
+
+class TestPendingAudit(_Base):
+    """Review MEDIUM: reads of pending content must show up in the query audit."""
+
+    def _last_query_audit(self):
+        with contextlib.closing(self.store.connect()) as c:
+            row = c.execute("SELECT detail_json FROM audit_log WHERE action='query' "
+                            "ORDER BY occurred_at DESC, rowid DESC LIMIT 1").fetchone()
+        return json.loads(row[0])
+
+    def test_audit_records_returned_pending_ids_without_content(self):
+        cid = _candidate(self.store, "thor")
+        mid = _message(self.store, "thor")
+        self.fx.query("thor", include_pending=True)
+        detail = self._last_query_audit()
+        self.assertTrue(detail["include_pending"])
+        self.assertEqual(detail["pending"]["count"], 2)
+        self.assertEqual(detail["pending"]["candidate_ids"], [cid])
+        self.assertEqual(detail["pending"]["message_ids"], [mid])
+        self.assertNotIn(WORD, json.dumps(detail, ensure_ascii=False))
+
+    def test_audit_without_flag_has_no_pending_keys(self):
+        _candidate(self.store, "thor")
+        self.fx.query("thor")
+        detail = self._last_query_audit()
+        self.assertNotIn("include_pending", detail)
+        self.assertNotIn("pending", detail)
+
+
 class TestCliPendingFlag(unittest.TestCase):
     """scripts/mimir --pending sends include_pending and prints the pending section."""
 
@@ -286,3 +337,9 @@ class TestCliPendingFlag(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertNotIn("include_pending", body)
         self.assertIn("未找到匹配记忆", out.stdout)
+
+    def test_pending_after_double_dash_is_search_text(self):
+        body, out = self._run("--", "--pending")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn("include_pending", body)
+        self.assertEqual(body["text"], "--pending")

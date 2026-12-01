@@ -29,6 +29,12 @@ SHARED_TYPES = frozenset({"reference", "learning"})
 #: A row matches when at least this share of the query terms occur in it.
 MIN_TERM_SHARE = 1 / 3
 CONTENT_CHARS = 500
+#: Work bounds. The API caps how many items come back, not how much is read:
+#: a long CJK query expands to one trigram per character, and a bulk import
+#: can put ~90k messages in one day. Only the newest rows of each source are
+#: scanned, and the query is cut to MAX_TERMS terms after expansion.
+MAX_TERMS = 64
+PENDING_SCAN_LIMIT = 2000
 
 _TOKEN = re.compile(r"[\w㐀-鿿]+", re.UNICODE)
 _CJK = re.compile(r"[㐀-鿿]")
@@ -63,7 +69,7 @@ def _terms(text: str) -> list[str]:
             terms.extend(token[i:i + 3] for i in range(len(token) - 2))
         else:
             terms.append(token)
-    return list(dict.fromkeys(terms))
+    return list(dict.fromkeys(terms))[:MAX_TERMS]
 
 
 def _score(terms: list[str], text: str) -> float:
@@ -83,8 +89,9 @@ def search_pending(store, text: str, *, principal_id: str, is_admin: bool = Fals
         for row in connection.execute(
             f"""SELECT candidate_id, status, summary, content, proposed_owner_principal,
             proposed_domain, proposed_fact_type, proposed_sensitivity, created_at
-            FROM candidate_facts WHERE status IN ({",".join("?" * len(PENDING_STATUSES))})""",
-            PENDING_STATUSES,
+            FROM candidate_facts WHERE status IN ({",".join("?" * len(PENDING_STATUSES))})
+            ORDER BY created_at DESC LIMIT ?""",
+            (*PENDING_STATUSES, PENDING_SCAN_LIMIT),
         ):
             owner = row["proposed_owner_principal"]
             if owner_principal and owner != owner_principal:
@@ -115,8 +122,9 @@ def search_pending(store, text: str, *, principal_id: str, is_admin: bool = Fals
                 """SELECT m.message_id, m.source_id, m.role, m.content_redacted, m.created_at,
                 s.owner_principal FROM conversation_messages m
                 JOIN conversation_sources s ON s.source_id = m.source_id
-                WHERE s.source_category = 'conversation' AND m.created_at >= ?""",
-                (since,),
+                WHERE s.source_category = 'conversation' AND m.created_at >= ?
+                ORDER BY m.created_at DESC LIMIT ?""",
+                (since, PENDING_SCAN_LIMIT),
             ):
                 owner = row["owner_principal"]
                 if owner_principal and owner != owner_principal:

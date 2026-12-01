@@ -25,8 +25,12 @@ AGENT="${MIMIR_AGENT_ID:-}"
 
 PENDING=0
 ARGS=()
+LITERAL=0
 for arg in "$@"; do
+  # after "--" every word is search text, even "--pending"
+  if [ "$LITERAL" = 1 ]; then ARGS+=("$arg"); continue; fi
   case "$arg" in
+    --) LITERAL=1; ARGS+=("$arg") ;;
     --help|-help) usage; exit 0 ;;
     --pending) PENDING=1 ;;
     *) ARGS+=("$arg") ;;

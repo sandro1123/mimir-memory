@@ -581,6 +581,18 @@ class _BodySizeLimitMiddleware:
         await self.app(scope, limited_receive, send)
 
 
+def _pending_audit(pending: dict | None) -> dict:
+    """Audit fields for an include_pending query: ids only, never content."""
+    if pending is None:
+        return {}
+    items = pending.get("items") or []
+    return {"include_pending": True, "pending": {
+        "count": len(items),
+        "candidate_ids": [i["candidate_id"] for i in items if i.get("kind") == "candidate"],
+        "message_ids": [i["message_id"] for i in items if i.get("kind") == "conversation"],
+    }}
+
+
 def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     app = FastAPI(
         title="Mímir REST API",
@@ -917,7 +929,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 # for every query; count what was actually returned.
                 payload={"hits": len(result.get("results") or []),
                          "candidates": int(result.get("candidate_count", 0) or 0),
-                         "limit": body.limit},
+                         "limit": body.limit,
+                         **_pending_audit(result.get("pending"))},
             )
         except Exception:
             pass
