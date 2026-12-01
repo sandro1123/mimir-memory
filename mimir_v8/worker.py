@@ -1224,8 +1224,30 @@ def _exit_code(result) -> int:
     return 0
 
 
+# Commands that must never fall back to the default ~/.hermes/mimir/data: the
+# fallback is a stale pre-v9 database, so a review run there reports "0 items"
+# instead of failing (measured 2026-12-01: 0 shown, 244 in production).
+EXPLICIT_DATA_DIR_COMMANDS = frozenset({"review-backlog"})
+
+
+def _require_explicit_data_dir(command: str) -> None:
+    data_dir = (os.environ.get("MIMIR_DATA_DIR", "").strip()
+                or os.environ.get("MIMIR_V8_DATA_DIR", "").strip())
+    if not data_dir:
+        raise SystemExit(
+            f"{command} requires MIMIR_DATA_DIR (the data dir of mimir.service); "
+            "refusing to fall back to ~/.hermes/mimir/data. "
+            "Use scripts/review_backlog.sh to run it against production"
+        )
+    if not (Path(data_dir) / "canonical.db").is_file():
+        raise SystemExit(f"{command}: no canonical.db under MIMIR_DATA_DIR={data_dir}; "
+                         "refusing to create an empty database")
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command in EXPLICIT_DATA_DIR_COMMANDS:
+        _require_explicit_data_dir(args.command)
     production = os.environ.get("MIMIR_ENV", "").strip().lower() == "production"
     paths = MimirPaths.from_env(production=production)
     from .config import load_federation_registry

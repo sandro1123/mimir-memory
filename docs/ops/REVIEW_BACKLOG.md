@@ -4,13 +4,16 @@
 
 ## 运行方式
 
-与其他 worker 子命令相同，在生产 release 目录下用生产 venv 运行（数据目录与
-`mimir.service` 一致，由 worker 自身的配置定位）：
+用 `scripts/review_backlog.sh`。它从 `mimir.service` 的 ExecStart 读出 `--data-dir` 和
+`--token-file`，再用生产 release 与 venv 运行 worker，所以读的一定是 API 正在用的库：
 
 ```bash
-cd ~/.hermes/mimir/releases/current
-PYTHONPATH=. ~/.hermes/mimir/venvs/current/bin/python3 -m mimir_v8.worker review-backlog list
+~/work/mimir/scripts/review_backlog.sh list
 ```
+
+直接运行 worker 时必须设 `MIMIR_DATA_DIR`，且该目录下要已有 `canonical.db`，否则非零退出
+（1.10 起）。不再回退到 `~/.hermes/mimir/data`：那是 11-16 后不再更新的旧库，1.9.x 曾因此
+显示「积压 0 条」，而生产库实际有 244 条。下文的 `review-backlog` 均指这个脚本。
 
 ## 查看
 
@@ -27,8 +30,8 @@ review-backlog list --reason-code duplicate_gate --json
 ## 批量处理
 
 ```bash
-# 审阅人取自 token，不取自命令行（1.9.2）
-AUTH="--registry ~/.hermes/mimir/secrets/api_tokens-v8.1-prod.json --token-file ~/.hermes/mimir/secrets/clients/thor.token"
+# 审阅人取自 token，不取自命令行（1.9.2）；脚本已从 mimir.service 带上注册表，只需给 token
+AUTH="--token-file ~/.hermes/mimir/secrets/clients/thor.token"
 # 先演练（不写库），确认清单
 review-backlog apply $AUTH --bridge-noise --action reject --reason "原始桥接元数据，非用户内容"
 # 确认无误后加 --execute
