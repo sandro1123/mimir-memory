@@ -110,6 +110,10 @@ class QueryBody(BaseModel):
     #: 的两条时无从判断新旧,那正是本 issue 要修的事。置 true 走审计视图,
     #: 每条附 superseded_by。
     include_superseded: bool = False
+    #: 1.10 B: also return review-pending candidates and the last 24h of
+    #: conversation under a separate "pending" key, each marked
+    #: status=pending / source=conversation. Off = response unchanged.
+    include_pending: bool = False
 
 
 class ExpandBody(BaseModel):
@@ -577,6 +581,18 @@ class _BodySizeLimitMiddleware:
         await self.app(scope, limited_receive, send)
 
 
+def _pending_audit(pending: dict | None) -> dict:
+    """Audit fields for an include_pending query: ids only, never content."""
+    if pending is None:
+        return {}
+    items = pending.get("items") or []
+    return {"include_pending": True, "pending": {
+        "count": len(items),
+        "candidate_ids": [i["candidate_id"] for i in items if i.get("kind") == "candidate"],
+        "message_ids": [i["message_id"] for i in items if i.get("kind") == "conversation"],
+    }}
+
+
 def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     app = FastAPI(
         title="Mímir REST API",
@@ -898,6 +914,14 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             detail=body.detail,
             include_superseded=body.include_superseded,
         ))
+        if body.include_pending:
+            from .pending_recall import search_pending
+            result["pending"] = search_pending(
+                context.store, body.text, principal_id=identity.principal_id,
+                is_admin=identity.is_admin, limit=body.limit,
+                owner_principal=body.owner_principal, domain=body.domain,
+                fact_type=body.fact_type,
+            )
         try:
             context.store.write_audit(
                 identity.principal_id, "query", body.text[:120],
@@ -905,7 +929,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 # for every query; count what was actually returned.
                 payload={"hits": len(result.get("results") or []),
                          "candidates": int(result.get("candidate_count", 0) or 0),
-                         "limit": body.limit},
+                         "limit": body.limit,
+                         **_pending_audit(result.get("pending"))},
             )
         except Exception:
             pass
