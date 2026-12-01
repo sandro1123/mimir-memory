@@ -110,6 +110,10 @@ class QueryBody(BaseModel):
     #: 的两条时无从判断新旧,那正是本 issue 要修的事。置 true 走审计视图,
     #: 每条附 superseded_by。
     include_superseded: bool = False
+    #: 1.10 B: also return review-pending candidates and the last 24h of
+    #: conversation under a separate "pending" key, each marked
+    #: status=pending / source=conversation. Off = response unchanged.
+    include_pending: bool = False
 
 
 class ExpandBody(BaseModel):
@@ -898,6 +902,14 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             detail=body.detail,
             include_superseded=body.include_superseded,
         ))
+        if body.include_pending:
+            from .pending_recall import search_pending
+            result["pending"] = search_pending(
+                context.store, body.text, principal_id=identity.principal_id,
+                is_admin=identity.is_admin, limit=body.limit,
+                owner_principal=body.owner_principal, domain=body.domain,
+                fact_type=body.fact_type,
+            )
         try:
             context.store.write_audit(
                 identity.principal_id, "query", body.text[:120],

@@ -7,11 +7,12 @@ set -u
 
 usage() {
   cat <<'EOF'
-用法: mimir [-d domain] [-n limit] [-a agent] <search terms>
+用法: mimir [-d domain] [-n limit] [-a agent] [--pending] <search terms>
 
   -d domain   只查某个域 (quant / infrastructure / tech_support / personal / system / knowledge)
   -n limit    返回条数 (默认 6)
   -a agent    指定身份 (thor / odin …)，默认 thor；Odin 上请设 MIMIR_AGENT_ID=odin
+  --pending   同时返回待审候选与近 24 小时对话（单独列出，标「待审」「对话」）
   -h          显示本帮助
 
 环境变量: MIMIR_AGENT_ID  MIMIR_TOKEN  MIMIR_HOST (默认 127.0.0.1)  MIMIR_PORT (默认 8456)
@@ -22,9 +23,16 @@ DOMAIN=""
 LIMIT=6
 AGENT="${MIMIR_AGENT_ID:-}"
 
+PENDING=0
+ARGS=()
 for arg in "$@"; do
-  case "$arg" in --help|-help) usage; exit 0 ;; esac
+  case "$arg" in
+    --help|-help) usage; exit 0 ;;
+    --pending) PENDING=1 ;;
+    *) ARGS+=("$arg") ;;
+  esac
 done
+set -- "${ARGS[@]+"${ARGS[@]}"}"
 
 while getopts ":d:n:a:h" opt; do
   case $opt in
@@ -56,11 +64,13 @@ fi
 MIMIR_HOST="${MIMIR_HOST:-127.0.0.1}"
 MIMIR_PORT="${MIMIR_PORT:-8456}"
 
-python3 - "$MIMIR_HOST" "$MIMIR_PORT" "$TOKEN" "$QUERY" "$LIMIT" "$DOMAIN" "$AGENT" <<'PY'
+python3 - "$MIMIR_HOST" "$MIMIR_PORT" "$TOKEN" "$QUERY" "$LIMIT" "$DOMAIN" "$AGENT" "$PENDING" <<'PY'
 import json, sys, urllib.request, urllib.error
 
-host, port, token, query, limit, domain, agent = sys.argv[1:8]
+host, port, token, query, limit, domain, agent, pending = sys.argv[1:9]
 payload = {"text": query, "limit": int(limit), "depth": "deep"}
+if pending == "1":
+    payload["include_pending"] = True
 if domain:
     payload["domain"] = domain
 req = urllib.request.Request(
@@ -83,7 +93,8 @@ verdict = d.get("recall_verdict")
 results = d.get("results", [])
 if verdict == "degraded":
     print("⚠ Mímir 检索通道降级：结果可能不完整（不是“没有记忆”）", file=sys.stderr)
-if not results:
+pending_items = (d.get("pending") or {}).get("items") or []
+if not results and not pending_items:
     print("Mímir: 未找到匹配记忆" + ("（通道降级）" if verdict == "degraded" else ""))
     sys.exit(0)
 
@@ -97,5 +108,19 @@ for i, r in enumerate(results, 1):
     print(f"[{i}] ({domain_}/{ftype} @ {owner} · {when})")
     print(content)
     print()
-print(f"— 身份: {agent} · 共 {len(results)} 条")
+if pending == "1":
+    print(f"— 待审与近期对话（未入正式记忆，仅供参考）: {len(pending_items)} 条")
+    for i, item in enumerate(pending_items, 1):
+        when = (item.get("created_at") or "")[:16].replace("T", " ") or "时间未知"
+        owner = item.get("owner_principal", "?")
+        if item.get("kind") == "candidate":
+            tag = f"待审·{item.get('review_status', '?')} {item.get('domain', '?')}/{item.get('fact_type', '?')}"
+            text = (item.get("summary") or item.get("content") or "").strip()
+        else:
+            tag = f"对话·{item.get('role', '?')}"
+            text = (item.get("content") or "").strip()
+        print(f"[P{i}] ({tag} @ {owner} · {when})")
+        print(text[:300])
+        print()
+print(f"— 身份: {agent} · 共 {len(results)} 条" + (f"，待审/对话 {len(pending_items)} 条" if pending == "1" else ""))
 PY
