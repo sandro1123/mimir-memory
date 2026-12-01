@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import shutil
 import sqlite3
 from pathlib import Path
@@ -25,6 +26,77 @@ def sha256_file(path: str | Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+#: schema_meta key holding pre-1.10 events whose payload_hash was self-invented
+#: (#97). Value: JSON map event_id -> {"payload_sha256", "payload_hash"} as found
+#: at registration time.
+LEGACY_EVENT_HASH_KEY = "legacy_event_hash_mismatch"
+
+
+def _payload_digest(payload_json: str) -> str:
+    return hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+
+
+def _event_hash_mismatches(connection: sqlite3.Connection) -> tuple[list[str], list[str]]:
+    """Split hash mismatches into (unexplained, registered legacy).
+
+    A registered row only counts as legacy while both its payload and its stored
+    hash are exactly as recorded at registration; any later change to either is
+    reported as unexplained.
+    """
+    row = connection.execute(
+        "SELECT value FROM schema_meta WHERE key=?", (LEGACY_EVENT_HASH_KEY,)
+    ).fetchone()
+    registry = json.loads(row[0]) if row else {}
+    unexplained, legacy = [], []
+    for event in connection.execute(
+        "SELECT event_id, payload_json, payload_hash FROM memory_events ORDER BY event_seq"
+    ):
+        digest = _payload_digest(event["payload_json"])
+        if digest == event["payload_hash"]:
+            continue
+        if registry.get(event["event_id"]) == _legacy_entry(digest, event["payload_hash"]):
+            legacy.append(event["event_id"])
+        else:
+            unexplained.append(event["event_id"])
+    return unexplained, legacy
+
+
+def _legacy_entry(payload_sha256: str, payload_hash: str) -> dict:
+    return {"payload_sha256": payload_sha256, "payload_hash": payload_hash}
+
+
+def register_legacy_event_hashes(path: str | Path, *, execute: bool = False) -> dict:
+    """Register today's hash mismatches as known legacy (#97). One-shot.
+
+    Dry run by default. Refuses to run once a registry exists, so a bad row
+    written later can never be whitelisted after the fact. The database must
+    already exist: opening a store would create an empty one at a mistyped path.
+    """
+    if not Path(path).is_file():
+        raise OperationsError(f"canonical database not found: {path}")
+    store = CanonicalStore(path)
+    with store.transaction() as connection:
+        if connection.execute(
+            "SELECT 1 FROM schema_meta WHERE key=?", (LEGACY_EVENT_HASH_KEY,)
+        ).fetchone():
+            raise OperationsError("legacy event hash registry already exists")
+        event_ids, _ = _event_hash_mismatches(connection)
+        if execute:
+            wanted = set(event_ids)
+            registry = {
+                row["event_id"]: _legacy_entry(_payload_digest(row["payload_json"]),
+                                               row["payload_hash"])
+                for row in connection.execute(
+                    "SELECT event_id, payload_json, payload_hash FROM memory_events")
+                if row["event_id"] in wanted
+            }
+            connection.execute(
+                "INSERT INTO schema_meta(key, value) VALUES(?, ?)",
+                (LEGACY_EVENT_HASH_KEY, json.dumps(registry, sort_keys=True)),
+            )
+    return {"path": str(Path(path)), "event_ids": event_ids, "executed": execute}
 
 
 def verify_canonical(path: str | Path) -> dict:
@@ -50,13 +122,7 @@ def verify_canonical(path: str | Path) -> dict:
             """SELECT COUNT(*) FROM facts f WHERE current_version != (
             SELECT MAX(v.version) FROM fact_versions v WHERE v.fact_id=f.fact_id)"""
         ).fetchone()[0]
-        immutable_event_hash_mismatch = connection.execute(
-            "SELECT event_id, payload_json, payload_hash FROM memory_events"
-        ).fetchall()
-    hash_mismatch = [
-        row["event_id"] for row in immutable_event_hash_mismatch
-        if hashlib.sha256(row["payload_json"].encode("utf-8")).hexdigest() != row["payload_hash"]
-    ]
+        hash_mismatch, legacy_mismatch = _event_hash_mismatches(connection)
     valid = (
         integrity == ["ok"] and not foreign_keys
         and orphan_versions == 0 and version_mismatch == 0 and not hash_mismatch
@@ -66,7 +132,8 @@ def verify_canonical(path: str | Path) -> dict:
         "foreign_key_violations": foreign_keys, "schema_version": str(schema_version),
         "event_head": int(event_head), "counts": counts,
         "orphan_versions": int(orphan_versions), "version_mismatch": int(version_mismatch),
-        "event_hash_mismatch": hash_mismatch, "valid": valid,
+        "event_hash_mismatch": hash_mismatch,
+        "legacy_event_hash_mismatch": legacy_mismatch, "valid": valid,
     }
 
 
@@ -87,10 +154,7 @@ def online_backup(source: str | Path, destination: str | Path) -> dict:
     temporary.replace(destination)
     verification = verify_canonical(destination)
     if not verification["valid"]:
-        if verification.get("integrity") == ["ok"] and not verification.get("foreign_key_violations"):
-            pass  # hash mismatch only (known bug), backup is valid
-        else:
-            raise OperationsError("online backup failed canonical verification")
+        raise OperationsError("online backup failed canonical verification")
     return {
         "source": str(source), "destination": str(destination),
         "sha256": sha256_file(destination), "verification": verification,

@@ -62,6 +62,29 @@ def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def insert_event(connection: sqlite3.Connection, *, aggregate_type: str, aggregate_id: str,
+                 aggregate_version: int, event_type: str, actor: str, payload: dict,
+                 occurred_at: str | None = None, event_id: str | None = None) -> str:
+    """Append one memory_events row whose payload_hash is sha256(payload_json).
+
+    Issue #97: nine writers hashed a self-invented string instead of the
+    payload, so verify_canonical flagged every such row and could no longer
+    tell a real tampering from the bug. Serializing and hashing in one place
+    keeps the invariant; payload_json keeps the writers' json.dumps format.
+    """
+    event_id = event_id or new_id()
+    payload_json = json.dumps(payload)
+    connection.execute(
+        """INSERT INTO memory_events(
+            event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
+            actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        (event_id, aggregate_type, aggregate_id, aggregate_version, event_type, actor,
+         new_id(), new_id(), occurred_at or utc_now(), payload_json, sha256_text(payload_json)),
+    )
+    return event_id
+
+
 def load_sources_yaml(path: str | Path | None = None) -> dict:
     """加载并验证 `sources.yaml` 信源登记册。
 

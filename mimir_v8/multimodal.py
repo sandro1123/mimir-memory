@@ -17,9 +17,8 @@ appends rows and events — history is never mutated.
 
 from __future__ import annotations
 
-import json
 
-from .store import CanonicalStore, new_id, sha256_text, utc_now
+from .store import CanonicalStore, insert_event, new_id, utc_now
 from contextlib import closing
 
 V18_ADDITIVE_STATEMENTS = (
@@ -94,16 +93,10 @@ class MultiModalService:
                 (asset_id, fact_id, asset_kind, asset_ref.strip(), now,
                  actor_principal),
             )
-            connection.execute(
-                """INSERT INTO memory_events(
-                    event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
-                    actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (new_id(), "fact", fact_id, 1, "fact.asset_attached",
-                 actor_principal, new_id(), new_id(), now,
-                 json.dumps({"asset_id": asset_id, "asset_kind": asset_kind,
-                             "asset_ref": asset_ref.strip()}),
-                 sha256_text(f"{fact_id}:{asset_id}:{asset_kind}")),
+            insert_event(
+                connection, aggregate_type="fact", aggregate_id=fact_id, aggregate_version=1,
+                event_type="fact.asset_attached", actor=actor_principal, occurred_at=now,
+                payload={"asset_id": asset_id, "asset_kind": asset_kind, "asset_ref": asset_ref.strip()},
             )
         return {"status": "ok", "asset_id": asset_id, "fact_id": fact_id}
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 
-from .store import CanonicalStore, new_id, sha256_text, utc_now
+from .store import CanonicalStore, insert_event, new_id, utc_now
 
 
 V15_ADDITIVE_STATEMENTS = (
@@ -165,15 +165,10 @@ class EvolveMemService:
                        WHERE fact_id = ?""",
                     (useful_inc, now, fact_id),
                 )
-            connection.execute(
-                """INSERT INTO memory_events(
-                    event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
-                    actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (new_id(), "feedback", feedback_id, 1, "search.feedback", actor_principal,
-                 new_id(), new_id(), now,
-                 json.dumps({"query": query_text, "fact_id": fact_id, "signal": signal}),
-                 sha256_text(f"{fact_id}:{signal}")),
+            insert_event(
+                connection, aggregate_type="feedback", aggregate_id=feedback_id, aggregate_version=1,
+                event_type="search.feedback", actor=actor_principal, occurred_at=now,
+                payload={"query": query_text, "fact_id": fact_id, "signal": signal},
             )
         return {"feedback_id": feedback_id, "status": "ok"}
 
@@ -273,13 +268,8 @@ class EvolveMemService:
             "UPDATE facts SET confidence_score=?, updated_at=? WHERE fact_id=?",
             (round(new, 2), now, fact_id),
         )
-        connection.execute(
-            """INSERT INTO memory_events(
-                event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
-                actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-            (new_id(), "fact", fact_id, 1, "fact.evolved", actor_principal,
-             new_id(), new_id(), now,
-             json.dumps({"confidence_old": old, "confidence_new": new, "delta": delta}),
-             sha256_text(f"{fact_id}:{delta}")),
+        insert_event(
+            connection, aggregate_type="fact", aggregate_id=fact_id, aggregate_version=1,
+            event_type="fact.evolved", actor=actor_principal, occurred_at=now,
+            payload={"confidence_old": old, "confidence_new": new, "delta": delta},
         )
