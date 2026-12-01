@@ -26,7 +26,8 @@ CREDENTIAL_CONTEXT = (
     "API key = [redacted]",
     "access_token: xyz789",
     "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9",
-    "从日志提取带 token 的访问 URL",
+    # 1.10 A2: "从日志提取带 token 的访问 URL" moved to test_204 MENTIONS —
+    # it names a token-bearing URL but holds no value, so the LLM judges it.
 )
 
 
