@@ -13,7 +13,7 @@ evolution is auditable and reversible.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .store import CanonicalStore, new_id, sha256_text, utc_now
 
@@ -56,6 +56,54 @@ MIN_SIGNALS_PER_FACT = 5
 # Useful-ratio thresholds (useful / (useful + useless)) required to move confidence.
 USEFUL_RATIO_UP = 0.6
 USEFUL_RATIO_DOWN = 0.4
+
+
+def _window_start() -> str:
+    """ISO cutoff in utc_now()'s format, so string comparison is ordering."""
+    return (datetime.now(timezone.utc) - timedelta(days=EVOLVE_WINDOW_DAYS)).isoformat()
+
+
+def _query_stats(connection, since: str) -> dict:
+    """Measured retrieval stats from audit_log action='query' inside the window.
+
+    Rows written before 1.9.5 have no "candidates" key and logged hits=0 for
+    every query, so they are counted but kept out of the hit statistics.
+    """
+    query_count = unmeasured = hit_count = zero_hit = total_hits = 0
+    for (detail_json,) in connection.execute(
+        "SELECT detail_json FROM audit_log WHERE action='query' AND occurred_at >= ?",
+        (since,),
+    ):
+        query_count += 1
+        try:
+            detail = json.loads(detail_json)
+        except (TypeError, ValueError):
+            detail = {}
+        if not isinstance(detail, dict) or "candidates" not in detail:
+            unmeasured += 1
+            continue
+        hits = int(detail.get("hits") or 0)
+        total_hits += hits
+        if hits:
+            hit_count += 1
+        else:
+            zero_hit += 1
+    measured = query_count - unmeasured
+    return {
+        "query_count": query_count,
+        "unmeasured_query_count": unmeasured,
+        "hit_count": hit_count,
+        "zero_hit_count": zero_hit,
+        "avg_hits": total_hits / measured if measured else None,
+    }
+
+
+def _cycle(row) -> dict:
+    """A quality_metrics row; avg_hits is None when the cycle measured nothing."""
+    cycle = dict(row)
+    if not (cycle["hit_count"] or 0) + (cycle["zero_hit_count"] or 0):
+        cycle["avg_hits"] = None
+    return cycle
 
 
 class EvolveMemService:
@@ -130,33 +178,28 @@ class EvolveMemService:
         return {"feedback_id": feedback_id, "status": "ok"}
 
     def report(self) -> dict:
-        """Return 7-day quality dashboard data."""
+        """Return 7-day quality dashboard data, measured from audit_log and feedback."""
+        since = _window_start()
         with self.store.transaction() as connection:
-            # query volume / hit / zero-hit over the window
-            query_count = 0
-            try:
-                row = connection.execute(
-                    "SELECT COUNT(*) FROM audit_log WHERE action='query' "
-                ).fetchone()
-                query_count = row[0] if row else 0
-            except Exception:
-                pass
+            stats = _query_stats(connection, since)
             signals = dict(connection.execute(
-                "SELECT signal, COUNT(*) FROM search_feedback GROUP BY signal"
+                "SELECT signal, COUNT(*) FROM search_feedback WHERE created_at >= ? "
+                "GROUP BY signal",
+                (since,),
             ).fetchall())
             evolved_rows = connection.execute(
-                "SELECT date, query_count, hit_count, avg_score, zero_hit_count, "
+                "SELECT date, query_count, hit_count, avg_score AS avg_hits, zero_hit_count, "
                 "useful_signals, useless_signals, evolved_at "
-                "FROM quality_metrics ORDER BY date DESC LIMIT 14"
+                "FROM quality_metrics ORDER BY evolved_at DESC LIMIT 14"
             ).fetchall()
         return {
             "window_days": EVOLVE_WINDOW_DAYS,
+            **stats,
             "signals": {"useful": signals.get("useful", 0),
                         "useless": signals.get("useless", 0),
                         "correction": signals.get("correction", 0)},
             "total_feedback": sum(signals.values()),
-            "recent_cycles": [dict(r) for r in evolved_rows],
-            "audit_query_count": query_count,
+            "recent_cycles": [_cycle(r) for r in evolved_rows],
         }
 
     def evolve(self, actor_principal: str = "service:evolve") -> dict:
@@ -169,6 +212,7 @@ class EvolveMemService:
         """
         now = utc_now()
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        since = _window_start()
         adjusted = 0
         notes = []
         with self.store.transaction() as connection:
@@ -179,9 +223,9 @@ class EvolveMemService:
                        SUM(CASE WHEN signal='useless' THEN 1 ELSE 0 END) as useless,
                        COUNT(*) as total
                        FROM search_feedback
-                       WHERE created_at >= date('now', ?) AND fact_id IN (SELECT fact_id FROM facts)
+                       WHERE created_at >= ? AND fact_id IN (SELECT fact_id FROM facts)
                        GROUP BY fact_id""",
-                    (f"-{EVOLVE_WINDOW_DAYS} days",),
+                    (since,),
                 ).fetchall()
             }
             for fact_id, agg in fact_signals.items():
@@ -200,16 +244,17 @@ class EvolveMemService:
                 self._nudge_confidence(connection, fact_id, delta, actor_principal, now)
                 adjusted += 1
                 notes.append({"fact_id": fact_id, "delta": delta})
-            # record quality metric for this cycle
+            # record this cycle's measured window; avg_score holds avg hits per query
             useful = sum(a["useful"] for a in fact_signals.values())
             useless = sum(a["useless"] for a in fact_signals.values())
+            stats = _query_stats(connection, since)
             connection.execute(
                 """INSERT INTO quality_metrics(
                     metric_id, date, query_count, hit_count, avg_score,
                     zero_hit_count, useful_signals, useless_signals, evolved_at
                 ) VALUES(?,?,?,?,?,?,?,?,?)""",
-                (new_id(), today, len(fact_signals), len(fact_signals), 0.0,
-                 0, useful, useless, now),
+                (new_id(), today, stats["query_count"], stats["hit_count"],
+                 stats["avg_hits"] or 0.0, stats["zero_hit_count"], useful, useless, now),
             )
         return {"status": "ok", "adjusted": adjusted, "notes": notes,
                 "date": today, "window_days": EVOLVE_WINDOW_DAYS}

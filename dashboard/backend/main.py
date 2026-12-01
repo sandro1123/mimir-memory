@@ -8,7 +8,7 @@ import os
 import secrets as _secrets
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1326,13 +1326,19 @@ async def api_query_trace(body: dict):
 @_cached("quality")
 async def api_quality():
     """v12 retrieval quality board: 7-day signals, quality_metrics, queued feedback."""
+    # #98: same 7-day cutoff as /v12/evolve/report (ISO strings compare in order).
+    since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
     metrics = _db_query(
-        "SELECT date, query_count, hit_count, avg_score, zero_hit_count, "
+        "SELECT date, query_count, hit_count, avg_score AS avg_hits, zero_hit_count, "
         "useful_signals, useless_signals, evolved_at "
-        "FROM quality_metrics ORDER BY date DESC LIMIT 14"
+        "FROM quality_metrics ORDER BY evolved_at DESC LIMIT 14"
     )
+    for cycle in metrics:
+        if not (cycle["hit_count"] or 0) + (cycle["zero_hit_count"] or 0):
+            cycle["avg_hits"] = None
     signals = _db_query(
-        "SELECT signal, COUNT(*) as cnt FROM search_feedback GROUP BY signal"
+        "SELECT signal, COUNT(*) as cnt FROM search_feedback WHERE created_at >= ? GROUP BY signal",
+        (since,),
     )
     recent_feedback = _db_query(
         "SELECT feedback_id, query_text, fact_id, signal, user_principal, created_at "

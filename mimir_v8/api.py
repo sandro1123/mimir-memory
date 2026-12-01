@@ -2188,8 +2188,12 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                     payload={"peers": peers, "hits": total},
                 )
         except Exception:  # noqa: BLE001
+            # #98: report the failure, and never return rows the ACL pass
+            # did not finish filtering.
             logging.getLogger(__name__).exception("federation query failed")
-            summary = "federation unavailable"
+            return {"status": "degraded", "peers": peers, "hierarchy": peer_hierarchy,
+                    "federation_config": "multi-agent-share",
+                    "summary": "federation unavailable", "facts": [], "count": 0}
         return {"status": "ok", "peers": peers, "hierarchy": peer_hierarchy,
                 "federation_config": "multi-agent-share", "summary": summary, "facts": rows,
                 "count": total}
