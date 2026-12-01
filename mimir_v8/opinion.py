@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from .store import CanonicalStore, new_id, sha256_text, utc_now
+from .store import CanonicalStore, insert_event, new_id, utc_now
 from .schema import OPINION_CONFIDENCE_DELTA
 
 # Minimum distinct opinion owners before a topic may consolidate into an observation.
@@ -30,11 +30,11 @@ class OpinionService:
 
             now = utc_now()
             event_id = new_id()
-            payload = json.dumps({
+            payload = {
                 "fact_id": fact_id, "topic": topic, "stance": stance,
                 "confidence": confidence, "evidence_ids": evidence_ids,
                 "updated": bool(existing),
-            })
+            }
 
             if existing:
                 conn.execute(
@@ -49,17 +49,10 @@ class OpinionService:
                     (opinion_id, fact_id, topic, stance, confidence, json.dumps(evidence_ids), owner_principal, now, now),
                 )
 
-            conn.execute(
-                """INSERT INTO memory_events(
-                    event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
-                    actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    event_id, "opinion", opinion_id, 1,
-                    "opinion.set", actor_principal,
-                    new_id(), new_id(), now, payload,
-                    sha256_text(f"{fact_id}:{topic}:{stance}"),
-                ),
+            insert_event(
+                conn, aggregate_type="opinion", aggregate_id=opinion_id, aggregate_version=1,
+                event_type="opinion.set", actor=actor_principal, occurred_at=now,
+                payload=payload, event_id=event_id,
             )
             return {"opinion_id": opinion_id, "fact_id": fact_id, "updated": bool(existing)}
 
@@ -128,16 +121,11 @@ class OpinionService:
                         "INSERT INTO observations(observation_id,summary,supporting_opinion_ids,confidence,stale,owner_principal,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
                         (obs_id, topic, json.dumps(opinion_ids), round(avg_conf, 2), 0, owner_principal, now, now),
                     )
-                conn.execute(
-                    """INSERT INTO memory_events(
-                        event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
-                        actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                    (new_id(), "observation", obs_id, 1, "observation.consolidated",
-                     owner_principal, new_id(), new_id(), now,
-                     json.dumps({"topic": topic, "opinion_count": len(group),
-                                 "distinct_owners": len(owners), "confidence": round(avg_conf, 2)}),
-                     sha256_text(f"observation:{obs_id}:{now}")),
+                insert_event(
+                    conn, aggregate_type="observation", aggregate_id=obs_id, aggregate_version=1,
+                    event_type="observation.consolidated", actor=owner_principal, occurred_at=now,
+                    payload={"topic": topic, "opinion_count": len(group),
+                             "distinct_owners": len(owners), "confidence": round(avg_conf, 2)},
                 )
                 created += 1
             return {"created": created, "total_opinions": len(opinions)}

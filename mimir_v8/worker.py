@@ -158,6 +158,16 @@ def build_parser() -> argparse.ArgumentParser:
     proj_reset.add_argument("--requeue-only", action="store_true",
                             help="only revive dead-letter rows, do not rewind the checkpoint")
 
+    # ── issue #97: one-shot registration of pre-1.10 bad payload_hash rows ──
+    legacy_hash = sub.add_parser(
+        "event-hash-register-legacy",
+        help="register today's payload_hash mismatches as known legacy (dry run unless --execute)",
+    )
+    legacy_hash.add_argument("--data-dir", default=os.environ.get("MIMIR_DATA_DIR", ""),
+                             help="directory holding canonical.db (default: MIMIR_DATA_DIR)")
+    legacy_hash.add_argument("--execute", action="store_true",
+                             help="write the registry; refused if one already exists")
+
     return parser
 
 
@@ -1244,8 +1254,26 @@ def _require_explicit_data_dir(command: str) -> None:
                          "refusing to create an empty database")
 
 
+def _register_legacy_event_hashes(args) -> int:
+    """#97 maintenance command. Runs before main() opens the default store, so
+    it only ever touches the database named by --data-dir."""
+    from .operations import OperationsError, register_legacy_event_hashes
+    if not args.data_dir:
+        raise SystemExit("--data-dir or MIMIR_DATA_DIR is required")
+    try:
+        report = register_legacy_event_hashes(Path(args.data_dir) / "canonical.db",
+                                              execute=args.execute)
+    except OperationsError as exc:
+        raise SystemExit(str(exc)) from exc
+    result = {"status": "ok", "count": len(report["event_ids"]), **report}
+    print(json.dumps(result, ensure_ascii=False, default=str))
+    return 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "event-hash-register-legacy":
+        return _register_legacy_event_hashes(args)
     if args.command in EXPLICIT_DATA_DIR_COMMANDS:
         _require_explicit_data_dir(args.command)
     production = os.environ.get("MIMIR_ENV", "").strip().lower() == "production"

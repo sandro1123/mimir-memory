@@ -19,7 +19,7 @@ import re
 import sqlite3
 from typing import Any
 
-from .store import CanonicalStore, new_id, sha256_text, utc_now
+from .store import CanonicalStore, insert_event, new_id, utc_now
 from contextlib import closing
 
 
@@ -261,16 +261,10 @@ class CrystalService:
                      json.dumps(member_ids), self._suggest(members),
                      "candidate", now),
                 )
-                connection.execute(
-                    """INSERT INTO memory_events(
-                        event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
-                        actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                    (new_id(), "crystal", candidate_id, 1, "crystal.appeared",
-                     actor_principal, new_id(), new_id(), now,
-                     json.dumps({"topic": topic, "freq": len(members),
-                                 "sample_ids": member_ids}),
-                     sha256_text(f"{candidate_id}:appeared:{now}")),
+                insert_event(
+                    connection, aggregate_type="crystal", aggregate_id=candidate_id, aggregate_version=1,
+                    event_type="crystal.appeared", actor=actor_principal, occurred_at=now,
+                    payload={"topic": topic, "freq": len(members), "sample_ids": member_ids},
                 )
                 created += 1
         return {
@@ -324,15 +318,10 @@ class CrystalService:
                 WHERE candidate_id=?""",
                 (now, actor_principal, crystal_fact_id, candidate_id),
             )
-            connection.execute(
-                """INSERT INTO memory_events(
-                    event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
-                    actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (new_id(), "crystal", candidate_id, 2, "crystal.approved",
-                 actor_principal, new_id(), new_id(), now,
-                 json.dumps({"topic": row["topic"], "crystal_fact_id": crystal_fact_id}),
-                 sha256_text(f"{candidate_id}:approved:{crystal_fact_id}")),
+            insert_event(
+                connection, aggregate_type="crystal", aggregate_id=candidate_id, aggregate_version=2,
+                event_type="crystal.approved", actor=actor_principal, occurred_at=now,
+                payload={"topic": row["topic"], "crystal_fact_id": crystal_fact_id},
             )
         return {
             "status": "ok", "candidate_id": candidate_id,
@@ -360,15 +349,10 @@ class CrystalService:
                 WHERE candidate_id=?""",
                 (reason or None, now, actor_principal, candidate_id),
             )
-            connection.execute(
-                """INSERT INTO memory_events(
-                    event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
-                    actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (new_id(), "crystal", candidate_id, 2, "crystal.dismissed",
-                 actor_principal, new_id(), new_id(), now,
-                 json.dumps({"topic": row["topic"], "reason": reason}),
-                 sha256_text(f"{candidate_id}:dismissed:{now}")),
+            insert_event(
+                connection, aggregate_type="crystal", aggregate_id=candidate_id, aggregate_version=2,
+                event_type="crystal.dismissed", actor=actor_principal, occurred_at=now,
+                payload={"topic": row["topic"], "reason": reason},
             )
         return {"status": "ok", "candidate_id": candidate_id}
 

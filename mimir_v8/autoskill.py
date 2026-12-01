@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from .store import CanonicalStore, new_id, sha256_text, utc_now
+from .store import CanonicalStore, insert_event, utc_now
 from contextlib import closing
 
 #: 胜任门槛：同主题成功执行次数下限（spec: 成功解决 ≥3 次）。
@@ -309,12 +309,8 @@ class AutoSkillService:
         now: str,
         payload: dict,
     ) -> None:
-        connection.execute(
-            """INSERT INTO memory_events(
-                event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
-                actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-            (new_id(), "autoskill", aggregate_id, 1, event_type,
-             actor, new_id(), new_id(), now,
-             json.dumps(payload), sha256_text(f"{aggregate_id}:{event_type}:{now}")),
+        insert_event(
+            connection, aggregate_type="autoskill", aggregate_id=aggregate_id,
+            aggregate_version=1, event_type=event_type, actor=actor, occurred_at=now,
+            payload=payload,
         )
