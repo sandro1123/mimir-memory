@@ -16,12 +16,69 @@
 
 ## Capture-gap alerting (`mimir-capture-check`)
 
-Every 6 h, `scripts/capture_check_feishu.sh` runs `worker capture-check --output feishu`. If any watched connector has gone quiet longer than its threshold, it pushes a red Feishu card and the unit exits 1.
+The repository wrapper runs `python -m mimir_v8.capture_alert`. The read/check-only CLI
+`worker capture-check --output feishu` remains compatible. Exit codes: 0 = healthy/idle,
+1 = broken and card delivered, 2 = delivery failed with a durable `tech_support/event`,
+3 = check or event persistence failed. No plaintext credentials or upstream errors are logged.
 
-- **Default watch list** (`CAPTURE_WATCH_DEFAULT` in `mimir_v8/worker.py`): `thor-bridge=24h`, `odin-bridge=72h`, `brokkr-bridge=72h`, `hermes-jarvis-profile=24h`. To override, set `MIMIR_CAPTURE_WATCH=connector=hours,...` in the unit.
-- **New agent:** add its `<agent>-bridge` to the default list (see `ROLES.md` step 3).
-- **Install:**
-  1. Copy the wrapper to `$MIMIR_HOME/ops/`.
-  2. Fill in the `@...@` placeholders in `scripts/systemd/mimir-capture-check.{service,timer}` and copy both to `/etc/systemd/system/`.
-  3. Run `sudo systemctl daemon-reload && sudo systemctl enable --now mimir-capture-check.timer`.
-- **Verify:** run `sudo systemctl start mimir-capture-check.service`. The journal should show `capture-check ok`.
+### Per-source policy
+
+`MIMIR_CAPTURE_WATCH` accepts legacy `connector=hours,...` or a JSON object. Numeric
+entries still check message freshness. Object entries support `max_gap_hours`,
+`allow_idle` (boolean), `run_state_file`, and `max_run_gap_hours`. An idle allowance
+requires independently verifiable run evidence; it never disables liveness checking.
+
+Defaults: Thor 24 h, Odin/Brokkr 72 h, Jarvis 24 h. Mirasim allows idle with a
+30-minute run gap (three nominal 10-minute intervals): a recent successful run with
+zero messages is healthy even after seven days without conversation. An error run,
+an absent/corrupt run record, or an overdue run is broken even with fresh messages.
+For hook-only sources, retain message thresholds until independent run evidence exists.
+
+The Mirasim collector atomically writes only `status`, `finished_at`, `sent_messages`
+to the cursor path with suffix `.run.json`, **after** cursor persistence. Both the
+collector and default checker honor `MIRASIM_STATE` / `MIRASIM_RUN_STATE`; the collector
+also accepts `--run-state`. With a custom watch JSON, point `run_state_file` at that same
+file. Dry-runs never refresh it. Fetch failure (including a sleeping/unreachable X1E)
+now records `error` and exits nonzero, rather than claiming a successful skip.
+
+### HUGINN & MUNINN credentials (Odin provisioning required)
+
+The registry identifies this app as `feishu-broadcast`. The encrypted credential file
+is not supplied by this repository and must not be fabricated. Default runtime path:
+`$HOME/fleet/fleet-docs/secrets/deploy/feishu-broadcast.yaml`. `FLEET_DOCS_DIR` changes
+the fleet-docs root; `MIMIR_BROADCAST_SECRETS_FILE` overrides the complete path.
+
+| Decrypted dotted key | Key-name override environment variable |
+|---|---|
+| `feishu_broadcast.app_id` | `MIMIR_BROADCAST_APP_ID_KEY` |
+| `feishu_broadcast.app_secret` | `MIMIR_BROADCAST_APP_SECRET_KEY` |
+| `feishu_broadcast.receive_id` | `MIMIR_BROADCAST_RECEIVE_ID_KEY` |
+
+Runtime uses `sops --decrypt --output-type json` and keeps plaintext only in process
+memory. Odin must encrypt for the deployment recipient allowed by fleet-docs sops
+policy; supply `SOPS_AGE_KEY_FILE` via the approved deployment environment as needed.
+No secret values belong in this public repository. There is **no** Hermes `.env` fallback.
+`MIMIR_BROADCAST_DOMAIN=feishu` (or `lark`) and
+`MIMIR_BROADCAST_RECEIVE_ID_TYPE=chat_id` choose the API/recipient type. Defaults target
+a chat in the broadcast app's authorized scope. Success requires API code 0 and a
+nonempty message ID; missing file, unavailable sops, decryption/auth/send failure all
+produce fixed error codes, never response bodies or card content.
+
+### Future deployment prerequisites (not executed by this change)
+
+- Install the matching repository code, wrapper, and collector together; do not keep
+  calling a historical production-only `ops/feishu_send.py`.
+- Set `MIMIR_DATA_DIR` to the existing service database directory; the wrapper refuses
+  to create/fall back to a different empty database. It uses existing
+  `CanonicalStore.create_fact` (no schema change) for delivery-failure events.
+- Run under the intended identity: `MIMIR_CAPTURE_EVENT_OWNER=thor` by default.
+  Ensure that owner is registered with `MIMIR_AGENTS=thor` or the service's existing
+  `MIMIR_AGENT_REGISTRY`. No fallback to another agent's identity is performed.
+- Provide sops, the approved deployment age key, and the encrypted file/keys above.
+  The collector and checker must share a readable heartbeat path. Before the first
+  real run the absent heartbeat intentionally reports broken, not idle.
+- `MIMIR_PYTHON` optionally selects the interpreter (offline tests); the default remains
+  `$MIMIR_HOME/venvs/current/bin/python3`.
+- After separate deployment authorization, verify successful empty collection,
+  overdue/failed run injection, successful broadcast, and failure-event persistence.
+  Roll back code and collector together. No timer/unit or production files were changed.
