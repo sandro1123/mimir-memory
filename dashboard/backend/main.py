@@ -67,6 +67,7 @@ CODENAMES = {
     "1.9.4": "Unblock · 替换状态迁移上线",
     "1.9.5": "Tenant Wall · 隔离租户",
     "1.9.6": "Read Wall · 读侧收口",
+    "1.10.0": "Visible · 可见",
 }
 CODENAME_FALLBACK = "未登记（版本代号表缺此号）"
 
