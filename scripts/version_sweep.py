@@ -71,17 +71,16 @@ REGISTRY: list[RegistryEntry] = [
         r'self\.assertEqual\(MIMIR_VERSION,\s*"(?P<ver>[^"]+)"\)',
         "发布身份闸门断言",
     ),
-    # README 的"当前生产版本"标注：v1.5.0 发布 commit 19baf82 证明这是正规
-    # 登记点（用户可见的版本声明），漏登记 = README 撒谎。
+    # README 的当前版本标签：开发分支使用“当前代码版本”，稳定分支保留“当前生产版本”。
     RegistryEntry(
         "README.md",
-        r'当前生产版本[：:]\s*`(?P<ver>\d+\.\d+\.\d+)',
-        "README 中文当前生产版本标注",
+        r'当前(?:代码|生产)版本[：:]\s*`(?P<ver>\d+\.\d+\.\d+)',
+        "README 中文当前版本标注",
     ),
     RegistryEntry(
         "README_en.md",
-        r'Current Production Release:\s*`(?P<ver>\d+\.\d+\.\d+)',
-        "README 英文当前生产版本标注",
+        r'Current (?:Code Version|Production Release):\s*`(?P<ver>\d+\.\d+\.\d+)',
+        "README 英文当前版本标注",
     ),
 ]
 

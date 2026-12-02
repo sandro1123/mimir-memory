@@ -6,6 +6,7 @@
 3. 不误伤（CHANGELOG 里引用旧版本号不报 STALE）。
 """
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -57,6 +58,32 @@ class TestVersionSweep(unittest.TestCase):
         """stage2 Task 6：声明式发布白名单必须在登记表里（防删防改名）。"""
         relpaths = {e.relpath for e in version_sweep.REGISTRY}
         self.assertIn("mimir_v8/publication_targets.yaml", relpaths)
+
+    def _assert_readme_label_versions(self, fixtures):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relpath, label in fixtures:
+                for version, status in (("2.3.4", "OK"), ("0.0.0", "STALE")):
+                    with self.subTest(relpath=relpath, version=version):
+                        (root / relpath).write_text(f"{label}`{version}`", encoding="utf-8")
+                        results = version_sweep.sweep(root, "2.3.4")
+                        finding = next(item for item in results if item.relpath == relpath)
+                        self.assertEqual(finding.status, status)
+                        self.assertEqual(finding.found_version, version)
+
+    def test_current_code_labels_match_expected_version(self):
+        """新标签通过完整扫描返回 OK，旧版本明确返回 STALE。"""
+        self._assert_readme_label_versions((
+            ("README.md", "当前代码版本："),
+            ("README_en.md", "Current Code Version: "),
+        ))
+
+    def test_legacy_production_labels_remain_supported(self):
+        """旧生产标签继续通过完整扫描识别当前及过时版本。"""
+        self._assert_readme_label_versions((
+            ("README.md", "当前生产版本："),
+            ("README_en.md", "Current Production Release: "),
+        ))
 
     def test_changelog_old_versions_not_flagged(self):
         """CHANGELOG 中引用旧版本号属于历史记录，不应出现在扫描结果中。"""
