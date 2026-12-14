@@ -41,8 +41,9 @@ SKIP_CID_PREFIXES = ("assist:fail",)
 DEFAULT_REMOTE = "laptop-lan"
 #: Relative to the remote user's home, so no machine path is baked in.
 DEFAULT_REMOTE_CHAT = ".mirasim/chat"
-DEFAULT_STATE = Path.home() / ".hermes" / "mimir" / "state" / "mirasim_cursor.json"
-DEFAULT_TOKEN = Path.home() / ".hermes" / "mimir" / "secrets" / "clients" / "mirasim.token"
+_HOME = Path(os.environ.get("MIMIR_HOME") or Path.home() / ".hermes/mimir").expanduser()
+DEFAULT_STATE = _HOME / "state" / "mirasim_cursor.json"
+DEFAULT_TOKEN = Path(os.environ.get("MIMIR_SECRETS_DIR") or _HOME / "secrets") / "clients/mirasim.token"
 
 
 def room_included(room: str) -> bool:

@@ -15,7 +15,7 @@ import sys
 def _find_prod_db() -> str:
     """定位生产 canonical.db：v9 目录下唯一实例，实例名不落字面量
     （发布闸门 machine_path/payload_sample 面会拦部署标识）。"""
-    root = pathlib.Path.home() / ".hermes/mimir/v9"
+    root = pathlib.Path(os.environ.get("MIMIR_HOME") or pathlib.Path.home() / ".hermes/mimir").expanduser() / "v9"
     hits = sorted(root.glob("*/canonical.db"))
     if len(hits) != 1:
         raise SystemExit(f"预期 v9 下恰一个 canonical.db，实际 {len(hits)}: "

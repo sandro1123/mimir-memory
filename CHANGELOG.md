@@ -8,7 +8,13 @@
 
 ## v1.10.0 — Unreleased · Visible · 可见
 
-**发布准备中 / Release preparation only**：本节记录开发分支的变更，不代表已打 tag、部署或完成运维验收。Schema 仍为 21，无新增 schema 迁移。
+**候选修订 / Release candidate** · Schema 21。原始标签 `v1.10.0` 保持不变。此处的修订须通过 CI 后再单独发布，生产部署另行核验。
+
+- **独立目录 / Standalone home** — 设置 `MIMIR_HOME` 后，未另行指定的配置、数据、缓存、密钥、日志、Vault、采集状态和面板路径跟随该目录。生产模式仍要求显式路径。已有安装未配置时沿用旧默认值。在线评测改用显式 `MIMIR_EVAL_TOKEN`。
+- **读取一致性 / Read access** (#114) — 统一事实读取、时间线及按 ID 验证的不可见与缺失响应，保留权限审计。
+- **空向量库 / Empty vector store** (#115) — 首次记录向量维度时保留 HNSW 设置。
+
+Set `MIMIR_HOME` for a standalone installation. Explicit paths take precedence. Existing installations retain legacy defaults. Live evaluations require explicit credentials. This candidate includes the fact-read and empty vector store fixes.
 
 - **审核工具拒绝静默读旧库** (#107) — `scripts/review_backlog.sh` 从运行中的 API 进程定位数据目录和 token 注册表；直接运行 worker 时缺少有效数据目录则失败，不再回退到旧库并显示假零积压。
 - **凭据话题不再一律升为高风险** (#110) — 收窄敏感规则，区分讨论凭据与包含真实凭据值；评估 prompt 同步收紧。规则变化不自动批准或拒绝存量候选，也不改变审核身份和 ACL。

@@ -11,6 +11,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .config import MimirPaths
+
 
 class APIClientError(RuntimeError):
     def __init__(self, message: str, *, status_code: int | None = None, code: str = "client_error", detail=None):
@@ -33,12 +35,13 @@ def load_token(principal_id: str, token_file: str | Path | None = None) -> str:
     if environment_token:
         return environment_token
     configured = token_file or os.environ.get("MIMIR_V8_CLIENT_TOKEN_FILE")
+    secrets_dir = MimirPaths.from_env().secrets_dir
     candidates = (
         [Path(configured).expanduser()]
         if configured
         else [
-            Path.home() / ".hermes/mimir/secrets" / f"{principal_id}.token",
-            Path.home() / ".hermes/mimir/secrets/clients" / f"{principal_id}.token",
+            secrets_dir / f"{principal_id}.token",
+            secrets_dir / "clients" / f"{principal_id}.token",
         ]
     )
     for path in candidates:

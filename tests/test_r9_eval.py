@@ -35,11 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mimir_v8.eval_suite import GOLDEN_SET, FLOOR_HIT_RATE_10, FLOOR_HIT_RATE_3
 
 API = os.environ.get("MIMIR_EVAL_API", "http://127.0.0.1:8456")
-TOKEN = os.environ.get(
-    "MIMIR_EVAL_TOKEN",
-    (Path.home() / ".hermes/mimir/secrets/clients/admin.token").read_text().strip()
-    if (Path.home() / ".hermes/mimir/secrets/clients/admin.token").exists() else "",
-)
+TOKEN = os.environ.get("MIMIR_EVAL_TOKEN", "")
 
 #: Regression floors, re-exported for backward compat with any external
 #: caller that read them here. Same values as eval_suite.GOLDEN_FLOORS —

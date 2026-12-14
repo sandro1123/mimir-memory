@@ -23,12 +23,14 @@ from fastapi.staticfiles import StaticFiles
 
 # ── 配置 ──────────────────────────────────────────────
 MIMIR_API = os.environ.get("MIMIR_API", "http://127.0.0.1:8456")
+MIMIR_HOME = Path(os.environ.get("MIMIR_HOME") or Path.home() / ".hermes/mimir").expanduser()
+SECRETS_DIR = Path(os.environ.get("MIMIR_SECRETS_DIR") or MIMIR_HOME / "secrets")
 # P0-C（v14.2）脱敏：默认路径不再硬编码本机生产实例名（实例名可被
 # 外部推断机器部署形态）。默认改走 MIMIR_DATA_DIR（生产 unit 已显式
 # 设置 CANONICAL_DB，此默认值仅影响裸跑场景）。
 CANONICAL_DB = Path(os.environ.get(
     "CANONICAL_DB",
-    str(Path(os.environ.get("MIMIR_DATA_DIR", str(Path.home() / ".hermes/mimir/data")))
+    str(Path(os.environ.get("MIMIR_DATA_DIR", str(MIMIR_HOME / "data")))
          / "canonical.db"),
 ))
 # v13 blackboards live in a dedicated transient SQLite file next to the
@@ -39,7 +41,7 @@ BLACKBOARD_DB = Path(os.environ.get(
 ))
 ADMIN_TOKEN_FILE = Path(os.environ.get(
     "ADMIN_TOKEN_FILE",
-    str(Path.home() / ".hermes/mimir/secrets/clients/admin.token"),
+    str(SECRETS_DIR / "clients/admin.token"),
 ))
 FRONTEND_DIR = Path(os.environ.get("FRONTEND_DIR", str(Path(__file__).parent.parent / "frontend")))
 CACHE_TTL = 30  # seconds
@@ -104,7 +106,7 @@ import hmac
 
 DASHBOARD_PASSWORD_FILE = Path(os.environ.get(
     "DASHBOARD_PASSWORD_FILE",
-    str(Path.home() / ".hermes/mimir/secrets/dashboard_password.sha256"),
+    str(SECRETS_DIR / "dashboard_password.sha256"),
 ))
 
 

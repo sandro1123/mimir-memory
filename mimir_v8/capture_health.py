@@ -8,6 +8,8 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .config import MimirPaths
+
 CAPTURE_WATCH_DEFAULT = {"thor-bridge": 24.0, "odin-bridge": 72.0,
                          "hermes-jarvis-profile": 24.0, "brokkr-bridge": 72.0,
                          "mirasim-x1e": {"max_gap_hours": 24.0, "allow_idle": True,
@@ -47,7 +49,7 @@ def validate_watch(watch):
 
 
 def default_watch():
-    cursor = Path(os.environ.get("MIRASIM_STATE", str(Path.home() / ".hermes/mimir/state/mirasim_cursor.json")))
+    cursor = Path(os.environ.get("MIRASIM_STATE") or MimirPaths.from_env().home / "state/mirasim_cursor.json")
     run_state = os.environ.get("MIRASIM_RUN_STATE", str(cursor.with_suffix(".run.json")))
     return {**CAPTURE_WATCH_DEFAULT, "mirasim-x1e": {**CAPTURE_WATCH_DEFAULT["mirasim-x1e"],
                                                   "run_state_file": run_state}}
