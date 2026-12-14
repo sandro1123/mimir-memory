@@ -167,7 +167,11 @@ def _verify_embedding_dimension(collection, embedder, collection_name: str) -> N
     recorded = metadata.get("mimir_dim")
     if recorded is None:
         if collection.count() == 0:
-            collection.modify(metadata={**metadata, "mimir_dim": dimension})
+            mutable_metadata = {
+                key: value for key, value in metadata.items()
+                if key != "hnsw:space"
+            }
+            collection.modify(metadata={**mutable_metadata, "mimir_dim": dimension})
         return
     if int(recorded) != dimension:
         raise RuntimeConfigurationError(
