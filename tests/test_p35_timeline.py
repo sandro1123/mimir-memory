@@ -136,13 +136,22 @@ class TestTimeline(unittest.TestCase):
         self.assertIn(mine["fact_id"], mentor_ids)
         self.assertNotIn(theirs["fact_id"], mentor_ids)
 
-    def test_reading_another_principals_fact_is_403(self):
+    def test_unreadable_fact_is_indistinguishable_from_missing(self):
         theirs = self.fixture.make_fact(owner="jarvis", key="tl-theirs2")
-        response = self.fixture.client.get(
+        denied = self.fixture.client.get(
             f"/v8/facts/{theirs['fact_id']}/timeline",
             headers=self.fixture.headers("mentor"),
         )
-        self.assertEqual(response.status_code, 403, response.text)
+        missing = self.fixture.client.get(
+            "/v8/facts/no-such-timeline-fact/timeline",
+            headers=self.fixture.headers("mentor"),
+        )
+        self.assertEqual(denied.status_code, 404, denied.text)
+        self.assertEqual(denied.status_code, missing.status_code)
+        self.assertEqual(denied.json()["error"]["code"], "not_found")
+        self.assertEqual(denied.json()["error"]["code"], missing.json()["error"]["code"])
+        self.assertEqual(denied.json()["error"]["message"], missing.json()["error"]["message"])
+        self.assertNotIn(theirs["fact_id"], denied.text)
 
     def test_requested_window_is_clamped_in_both_directions(self):
         self.fixture.make_fact(key="tl-c1")
