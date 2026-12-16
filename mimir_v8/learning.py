@@ -59,6 +59,9 @@ def redact_text(value: str) -> RedactionResult:
     return RedactionResult(text=text, redacted=bool(rules), rules=tuple(rules))
 
 
+CONVERSATION_MESSAGE_MAX_CHARS = 200_000
+
+
 @dataclass(frozen=True)
 class ConversationMessage:
     role: str
@@ -72,8 +75,8 @@ class ConversationMessage:
             raise ValidationError(f"invalid conversation role: {self.role}")
         if not isinstance(self.content, str) or not self.content.strip():
             raise ValidationError("conversation message content must be non-empty")
-        if len(self.content) > 200_000:
-            raise ValidationError("conversation message exceeds 200000 characters")
+        if len(self.content) > CONVERSATION_MESSAGE_MAX_CHARS:
+            raise ValidationError(f"conversation message exceeds {CONVERSATION_MESSAGE_MAX_CHARS} characters")
         return ConversationMessage(
             role=self.role,
             content=self.content,
