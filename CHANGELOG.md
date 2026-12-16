@@ -20,6 +20,7 @@
 
 - **独立目录 / Standalone home** — 设置 `MIMIR_HOME` 后，未另行指定的配置、数据、缓存、密钥、日志、Vault、采集状态和面板路径跟随该目录。生产模式仍要求显式路径。已有安装未配置时沿用旧默认值。在线评测改用显式 `MIMIR_EVAL_TOKEN`。
 - **读取一致性 / Read access** (#114) — 统一事实读取、时间线及按 ID 验证的不可见与缺失响应，保留权限审计。
+- **写入一致性 / Write access** (#119) — 修改、取代、删除、墓碑、恢复、forget/correct/feedback 及 v7 `/delete` 对不可读事实与缺失事实返回相同 404，拒绝仍写入审计；可读但无写权限时保留 403。属主对已墓碑事实的修改由 403 变为 404，与读取一致；恢复不受影响。
 - **评测需显式 token / Eval token** (#120) — `run_benchmarks.py --golden` 未设置 `MIMIR_EVAL_TOKEN` 时启动即报错并提示变量名，不再发出无鉴权请求后只见 401。
 - **空向量库 / Empty vector store** (#115) — 首次记录向量维度时保留 HNSW 设置。
 

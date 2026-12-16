@@ -786,6 +786,33 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         ):
             conceal_fact_denial(request, "fact read ACL denied")
 
+    def load_fact_for(
+        request: Request, identity: Principal, fact_id: str, permission: str,
+    ) -> dict:
+        """Load a fact for an action without disclosing whether it exists.
+
+        A caller who cannot read the fact gets the same 404 as for a missing
+        one; the denial is still audited. A caller who can read it but lacks
+        the requested permission keeps the explicit 403, because existence is
+        already known to them and the code tells them why.
+        """
+        try:
+            fact = context.store.get_fact(fact_id)
+        except NotFoundError as exc:
+            raise NotFoundError("resource not found") from exc
+        # Tombstoned facts are unreadable even to their owner, yet the owner
+        # keeps delete (restore) on them, so holding the requested permission
+        # also counts as knowing the fact exists.
+        acl_args = dict(is_admin=identity.is_admin, roles=set(identity.roles))
+        if not (
+            context.store.can_read(fact["fact_id"], identity.principal_id, **acl_args)
+            or context.store.can_access(
+                fact["fact_id"], identity.principal_id, permission, **acl_args)
+        ):
+            conceal_fact_denial(request, f"fact {permission} denied: not readable")
+        require_fact_permission(identity, fact, permission)
+        return fact
+
     def _valid_iso_timestamp(value: str) -> bool:
         try:
             datetime.fromisoformat(value)
@@ -1540,8 +1567,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         # before the transaction means a 403 never leaves a half-written
         # supersession behind.
         for older_fact_id in supersedes:
-            older = context.store.get_fact(older_fact_id)
-            require_fact_permission(identity, older, "write")
+            load_fact_for(request, identity, older_fact_id, "write")
 
         # One transaction: the new fact, the link rows, and the status flips
         # either all land or none do (issue #44 acceptance #6). Both store
@@ -1571,8 +1597,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     @app.patch("/v8/facts/{fact_id}")
     def update_fact(fact_id: str, body: UpdateFactBody, request: Request,
                     identity: Principal = Depends(scoped("write"))):
-        fact = context.store.get_fact(fact_id)
-        require_fact_permission(identity, fact, "write")
+        load_fact_for(request, identity, fact_id, "write")
         return context.store.update_fact(
             UpdateFact(fact_id=fact_id, **body.model_dump()),
             actor_principal=identity.principal_id,
@@ -1588,8 +1613,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         30 天快照窗口内回插为 active；幂等（已 active 返回现态）。
         需要 delete 权限（恢复是删除的逆操作，同等敏感级）。
         """
-        fact = context.store.get_fact(fact_id)
-        require_fact_permission(identity, fact, "delete")
+        load_fact_for(request, identity, fact_id, "delete")
         return context.store.restore_fact(
             fact_id, actor_principal=identity.principal_id,
             reason=str(body.reason or "restored via API"),
@@ -1600,8 +1624,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     @app.post("/v8/facts/{fact_id}/tombstone")
     def tombstone_fact(fact_id: str, body: TombstoneBody, request: Request,
                        identity: Principal = Depends(scoped("delete"))):
-        fact = context.store.get_fact(fact_id)
-        require_fact_permission(identity, fact, "delete")
+        load_fact_for(request, identity, fact_id, "delete")
         return context.store.tombstone_fact(
             TombstoneFact(fact_id=fact_id, **body.model_dump()),
             actor_principal=identity.principal_id,
@@ -1629,8 +1652,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         ``POST`` route: a delete issued against stale knowledge must not
         silently discard a newer version.
         """
-        fact = context.store.get_fact(fact_id)
-        require_fact_permission(identity, fact, "delete")
+        load_fact_for(request, identity, fact_id, "delete")
         result = context.store.tombstone_fact(
             TombstoneFact(
                 fact_id=fact_id,
@@ -1728,19 +1750,19 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return context.learning.remember(**body.model_dump(), actor_principal=identity.principal_id)
 
     @app.post("/v8/learning/forget")
-    def forget(body: ForgetBody, identity: Principal = Depends(scoped("delete"))):
+    def forget(body: ForgetBody, request: Request,
+               identity: Principal = Depends(scoped("delete"))):
         if context.learning is None:
             raise HTTPException(503, "learning service is not configured")
-        fact = context.store.get_fact(body.fact_id)
-        require_fact_permission(identity, fact, "delete")
+        load_fact_for(request, identity, body.fact_id, "delete")
         return context.learning.forget(**body.model_dump(), actor_principal=identity.principal_id)
 
     @app.post("/v8/learning/correct", status_code=201)
-    def correct(body: CorrectBody, identity: Principal = Depends(scoped("write"))):
+    def correct(body: CorrectBody, request: Request,
+                identity: Principal = Depends(scoped("write"))):
         if context.learning is None:
             raise HTTPException(503, "learning service is not configured")
-        fact = context.store.get_fact(body.fact_id)
-        require_fact_permission(identity, fact, "write")
+        load_fact_for(request, identity, body.fact_id, "write")
         return context.learning.correct(**body.model_dump(), actor_principal=identity.principal_id)
 
     @app.get("/v8/learning/candidates")
@@ -1758,12 +1780,12 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return {"candidates": visible, "count": len(visible)}
 
     @app.post("/v8/learning/feedback", status_code=201)
-    def learning_feedback(body: LearningFeedbackBody, identity: Principal = Depends(scoped("write"))):
+    def learning_feedback(body: LearningFeedbackBody, request: Request,
+                          identity: Principal = Depends(scoped("write"))):
         if context.learning is None:
             raise HTTPException(503, "learning service is not configured")
         if body.fact_id:
-            fact = context.store.get_fact(body.fact_id)
-            require_fact_permission(identity, fact, "read")
+            load_fact_for(request, identity, body.fact_id, "read")
         if body.candidate_id and not identity.is_admin:
             with contextlib.closing(context.store.connect()) as connection:
                 candidate = connection.execute(
@@ -2768,8 +2790,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         fact_id = str(body.get("fact_id", "")).strip()
         if not fact_id:
             raise ValidationError("fact_id is required")
-        fact = context.store.get_fact(fact_id)
-        require_fact_permission(identity, fact, "delete")
+        fact = load_fact_for(request, identity, fact_id, "delete")
         result = context.store.tombstone_fact(
             TombstoneFact(
                 fact_id=fact_id,
