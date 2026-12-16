@@ -69,12 +69,22 @@ jobs:
         # chromadb advisories have no fixed release and target Chroma's HTTP
         # server / RBAC provider, which Mímir does not run (embedded client
         # only). Re-evaluate whenever chromadb ships a fix.
+        # orjson 3.13.0 advisories (PYSEC-2026-4403..4406, published
+        # 2026-12-08..10) have no fixed release yet. orjson is pulled in only
+        # by chromadb (orjson>=3.9.12) and is imported only by Chroma's HTTP
+        # client/server modules, not the embedded client Mímir uses; Mímir
+        # code does not import orjson. Remove these four once orjson ships a
+        # fixed version.
         run: |
           pip-audit -r requirements.txt --progress-spinner off \
             --ignore-vuln PYSEC-2026-311 \
             --ignore-vuln PYSEC-2026-3813 \
             --ignore-vuln PYSEC-2026-3814 \
-            --ignore-vuln PYSEC-2026-3815
+            --ignore-vuln PYSEC-2026-3815 \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406
 
   release-scan:
     runs-on: ubuntu-latest
