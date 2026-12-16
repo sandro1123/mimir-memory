@@ -27,9 +27,9 @@ Mímir is designed the other way around — **every memory is reviewed, audited,
 | **Honest Telemetry & Budget Honesty** | Queries carry `recall_verdict ∈ {found, not_found, degraded}`; Token overages explicitly enumerate dropped items (no fake stubs). |
 | **Obsidian Vault Bridge (1.7.0)** | Facts that pass a four-gate admission check can be published as machine-owned cards (Markdown + YAML frontmatter) with a Git snapshot before and after each write; only a dedicated card folder is written, human-authored text is never touched. |
 
-> **Current Code Version: `1.10.0 — Visible`** (release preparation, not released; latest published tag: `v1.9.6`)
+> **Current Code Version: `1.10.0 — Visible`** (released as tag `v1.10.0` on 2026-12-16; production still runs 1.9.6-hotfix.1, deployment pending)
 >
-> This development version adds optional pending recall, fail-closed review database discovery, narrower credential-risk rules, collector heartbeats and sops-backed alerts, plus event-hash and evolution-report fixes. Live delivery, worker lifecycle and backlog acceptance remain deployment gates; the code version does not establish that production has been upgraded.
+> This release adds optional pending recall, fail-closed review database discovery, narrower credential-risk rules, collector heartbeats and sops-backed alerts, plus event-hash and evolution-report fixes, fact read/write existence nondisclosure, and the CDC oversize-message fix. Live delivery, worker lifecycle and backlog acceptance remain deployment gates; the code version does not establish that production has been upgraded.
 >
 > Full 2.0 design specification: [`docs/superpowers/specs/2026-10-26-mimir-2.0-unified-brain-design.md`](docs/superpowers/specs/2026-10-26-mimir-2.0-unified-brain-design.md).
 

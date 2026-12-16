@@ -29,9 +29,9 @@ Mímir 从第一天起就是反着设计的——**每一条记忆都要过审�
 | **会话钩子与热度 (1.8.0)** | SessionStart/SessionEnd 钩子自动捕获会话为 STM 候选（治理评审后才入库）、adapter/source 注册表声明式接入、search_feedback 热度信号参与召回排序 |
 | **Obsidian 知识库桥 (1.7.0)** | 经四道准入闸的实体事实可发布为库内「机器卡片」（Markdown + YAML Frontmatter），写前写后各一次 Git 快照；只写专属卡片目录，绝不改人类手写文字 |
 
-> **当前代码版本：`1.10.0 — Visible（可见）`**（发布准备中，尚未发布；最新已发布 tag 为 `v1.9.6`）
+> **当前代码版本：`1.10.0 — Visible（可见）`**（已发布 tag `v1.10.0`，2026-12-16；生产现为 1.9.6-hotfix.1，待部署）
 >
-> 本开发版本补齐待审召回、审核数据目录保护、凭据风险规则收窄、采集运行心跳与 sops 播报，以及事件哈希和进化报告指标修复。真实告警投递、worker 生命周期及积压处置仍需独立验收；版本号不代表生产已升级。
+> 本版本补齐待审召回、审核数据目录保护、凭据风险规则收窄、采集运行心跳与 sops 播报，以及事件哈希和进化报告指标修复，并收口事实读写的存在性泄露与 CDC 超长消息卡死。真实告警投递、worker 生命周期及积压处置仍需独立验收；版本号不代表生产已升级。
 >
 > 1.9.5 要点：Jarvis 设为隔离租户：技术域共享、团队共享和 role 授权都不再跨越它与机群之间的边界（双向）。Hermes 插件按 profile 取身份，去掉 mentor / admin 兜底，缺身份或 token 直接拒绝。查询审计的命中数修正为实际返回条数。  
 > **2.0 的范围与验收判据**：[`docs/superpowers/specs/2026-11-16-mimir-2.0-scope-and-acceptance.md`](docs/superpowers/specs/2026-11-16-mimir-2.0-scope-and-acceptance.md)；
@@ -218,7 +218,7 @@ MIMIR_EVAL_TOKEN=<token> python scripts/run_benchmarks.py --golden --out report.
 | **v1.9.4** | Unblock · 替换修复 | `widen-fact-status` 迁移入口、未迁移库返回 503、`/health` 报约束状态 | ✅ 已发布 |
 | **v1.9.5** | Tenant Wall · 隔离租户 | Jarvis 双向隔离、插件按 profile 取身份且无兜底、查询审计命中数修正 | ✅ 已发布 |
 | **v1.9.6** | Read Wall · 读侧收口 | 冲突列表与图历史按事实 ACL 过滤、resolve/dismiss 要求写权限、抽取回退链、hook 尾读修复、注册表版本行 | ✅ 最新已发布 |
-| **v1.10.0** | Visible · 可见 | 待审召回、审核库保护、风险规则收窄、采集心跳与播报、事件哈希及报告指标 | 发布准备中 · 未发布 |
+| **v1.10.0** | Visible · 可见 | 待审召回、审核库保护、风险规则收窄、采集心跳与播报、事件哈希及报告指标 | ✅ 已发布 · 待部署 |
 | **v1.9.3** | Connect More · 多源采集 | Mirasim 采集器、pi 扩展、断流告警定时器 + 飞书推送、`source-purge` 按来源清理、联邦原子入库 | ✅ 已发布 |
 | **v1.9.2** | Tighten · 安全收口 | 审核身份取自 token、hook 地址固定、scope/ACL 缺口、Vault 符号链接防逃逸 | ✅ 已发布 |
 | **v2.0.0** | The Unified Brain | 双时态语义（`as_of` 查询）、谱系归一、开源安全门、可分发性 | 🎯 终极目标（四项 gate，见范围裁决） |

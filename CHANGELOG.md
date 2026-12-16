@@ -6,25 +6,18 @@
 
 ---
 
-## v1.10.1 — Unreleased · CDC 超长消息不再卡死
+## v1.10.0 — 2026-12-16 · Visible · 可见
 
-- **CDC 单条超长消息跳过而非整批失败** — Hermes CDC 遇到超过 200000 字符的单条消息时跳过该条，按 rowid 记入结果 `skipped_oversize_rowids`，同批其余消息照常入库，cursor 正常前进；入库前剥离 NUL 字符。修复 2026-12-15 14:11 起生产 CDC 连续失败（一条以 NUL 开头、约 90 万字符的消息，SQLite `length()` 显示为 0）。上限抽为 `CONVERSATION_MESSAGE_MAX_CHARS`，数值不变。
-
-**运维侧 / Operations**：无 schema 迁移（仍为 21）；无配置变更。
-
----
-
-## v1.10.0 — Unreleased · Visible · 可见
-
-**候选修订 / Release candidate** · Schema 21。原始标签 `v1.10.0` 保持不变。此处的修订须通过 CI 后再单独发布，生产部署另行核验。
+**阶段版本 / Stage release** · Schema 21，无迁移。2026-12-02 的预发布标签已改名为 `v1.10.0-pre` 保留追溯（从未发布或部署）；`v1.10.0` 指向合入下列全部修复后的提交。生产部署另行审批。
 
 - **独立目录 / Standalone home** — 设置 `MIMIR_HOME` 后，未另行指定的配置、数据、缓存、密钥、日志、Vault、采集状态和面板路径跟随该目录。生产模式仍要求显式路径。已有安装未配置时沿用旧默认值。在线评测改用显式 `MIMIR_EVAL_TOKEN`。
 - **读取一致性 / Read access** (#114) — 统一事实读取、时间线及按 ID 验证的不可见与缺失响应，保留权限审计。
 - **写入一致性 / Write access** (#119) — 修改、取代、删除、墓碑、恢复、forget/correct/feedback 及 v7 `/delete` 对不可读事实与缺失事实返回相同 404，拒绝仍写入审计；可读但无写权限时保留 403。属主对已墓碑事实的修改由 403 变为 404，与读取一致；恢复不受影响。
 - **评测需显式 token / Eval token** (#120) — `run_benchmarks.py --golden` 未设置 `MIMIR_EVAL_TOKEN` 时启动即报错并提示变量名，不再发出无鉴权请求后只见 401。
 - **空向量库 / Empty vector store** (#115) — 首次记录向量维度时保留 HNSW 设置。
+- **CDC 单条超长消息跳过而非整批失败** (#117) — Hermes CDC 遇到超过 200000 字符的单条消息时跳过该条，按 rowid 记入结果 `skipped_oversize_rowids`，同批其余消息照常入库，cursor 正常前进；入库前剥离 NUL 字符。修复 2026-12-15 14:11 起生产 CDC 连续失败（一条以 NUL 开头、约 90 万字符的消息，SQLite `length()` 显示为 0）。上限抽为 `CONVERSATION_MESSAGE_MAX_CHARS`，数值不变。
 
-Set `MIMIR_HOME` for a standalone installation. Explicit paths take precedence. Existing installations retain legacy defaults. Live evaluations require explicit credentials. This candidate includes the fact-read and empty vector store fixes.
+Set `MIMIR_HOME` for a standalone installation. Explicit paths take precedence. Existing installations retain legacy defaults. Live evaluations require explicit credentials. This release includes the fact read/write nondisclosure, empty vector store and CDC oversize-message fixes.
 
 - **审核工具拒绝静默读旧库** (#107) — `scripts/review_backlog.sh` 从运行中的 API 进程定位数据目录和 token 注册表；直接运行 worker 时缺少有效数据目录则失败，不再回退到旧库并显示假零积压。
 - **凭据话题不再一律升为高风险** (#110) — 收窄敏感规则，区分讨论凭据与包含真实凭据值；评估 prompt 同步收紧。规则变化不自动批准或拒绝存量候选，也不改变审核身份和 ACL。
