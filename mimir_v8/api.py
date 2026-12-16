@@ -771,6 +771,21 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 f"fact {permission} permission is denied", 403, "acl_denied"
             )
 
+    def conceal_fact_denial(request: Request, reason: str) -> None:
+        _audit_denial(request, "acl_denied", reason)
+        raise NotFoundError("resource not found")
+
+    def require_readable_fact(
+        request: Request, identity: Principal, fact: dict, *, require_owner: bool = False,
+    ) -> None:
+        if require_owner and not identity.can_act_as(fact["owner_principal"]):
+            conceal_fact_denial(request, "owner boundary denied fact read")
+        if not context.store.can_read(
+            fact["fact_id"], identity.principal_id,
+            is_admin=identity.is_admin, roles=set(identity.roles),
+        ):
+            conceal_fact_denial(request, "fact read ACL denied")
+
     def _valid_iso_timestamp(value: str) -> bool:
         try:
             datetime.fromisoformat(value)
@@ -1358,6 +1373,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     @app.get("/v8/facts/{fact_id}/timeline")
     def fact_timeline(
         fact_id: str,
+        request: Request,
         before: int = Query(default=5, ge=0, le=50),
         after: int = Query(default=5, ge=0, le=50),
         identity: Principal = Depends(scoped("read")),
@@ -1370,9 +1386,15 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         so each row is dropped unless the caller can read that fact — the
         anchor is already authorised by the explicit check below.
         """
-        fact = context.store.get_fact(fact_id)
-        require_fact_permission(identity, fact, "read")
-        timeline = context.store.fact_timeline(fact_id, before=before, after=after)
+        try:
+            fact = context.store.get_fact(fact_id)
+        except NotFoundError as exc:
+            raise NotFoundError("resource not found") from exc
+        require_readable_fact(request, identity, fact, require_owner=True)
+        try:
+            timeline = context.store.fact_timeline(fact_id, before=before, after=after)
+        except NotFoundError as exc:
+            raise NotFoundError("resource not found") from exc
         timeline["events"] = [
             event for event in timeline["events"]
             if event["aggregate_id"] == fact_id
@@ -1428,17 +1450,19 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return result
 
     @app.get("/v8/facts/{fact_id}")
-    def get_fact(fact_id: str, identity: Principal = Depends(scoped("read"))):
-        fact = context.store.get_fact(fact_id)
-        if not context.store.can_read(
-            fact_id, identity.principal_id,
-            is_admin=identity.is_admin, roles=set(identity.roles),
-        ):
-            raise AuthError("fact is not readable by this principal", 403, "acl_denied")
+    def get_fact(
+        fact_id: str, request: Request,
+        identity: Principal = Depends(scoped("read")),
+    ):
+        try:
+            fact = context.store.get_fact(fact_id)
+        except NotFoundError as exc:
+            raise NotFoundError("resource not found") from exc
+        require_readable_fact(request, identity, fact)
         return fact
 
     @app.post("/v8/facts/verify")
-    def verify_fact_chain(body: VerifyBody,
+    def verify_fact_chain(body: VerifyBody, request: Request,
                           identity: Principal = Depends(scoped("read"))):
         """1.1.0 谱系链尾对账：逐事实重算链值，显式三态判语。
 
@@ -1458,14 +1482,11 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         else:
             reports = []
             for fact_id in body.fact_ids:
-                context.store.get_fact(fact_id)  # raises NotFoundError for unknown ids
-                if not context.store.can_read(
-                    fact_id, identity.principal_id,
-                    is_admin=identity.is_admin, roles=set(identity.roles),
-                ):
-                    raise AuthError(
-                        "fact is not readable by this principal", 403,
-                        "acl_denied")
+                try:
+                    fact = context.store.get_fact(fact_id)
+                except NotFoundError as exc:
+                    raise NotFoundError("resource not found") from exc
+                require_readable_fact(request, identity, fact)
                 reports.append(verify_lineage_chain(context.store, fact_id))
         broken = [{"fact_id": r["fact_id"], "breaks": r["breaks"]}
                   for r in reports if r["chain_status"] == STATUS_BROKEN]

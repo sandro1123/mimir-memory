@@ -6,7 +6,7 @@
 从未封存的旧链）单独成态不得并入完好，空库不得报「一切正常」。
 
 面：
-1. 单/批 fact_ids：逐条 can_read ACL（owner 或 admin），无权限 403
+1. 单/批 fact_ids：逐条 can_read ACL（owner 或 admin），拒绝访问与不存在同形 404
 2. 缺省全库：admin-only（防枚举）；聚合 chain_head_hash 做跨次对账锚
 3. status 三态：ok / chain_broken / unsealed / empty（broken 优先）
 
@@ -152,13 +152,19 @@ class TestVerifyEndpoint(unittest.TestCase):
         self.assertEqual(r_admin.json()["verified"], 1)
         self.assertTrue(r_admin.json()["chain_head_hash"])
 
-    def test_per_fact_acl_denied_for_foreign_owner_only(self):
-        """单条 verify 走 can_read：他人 owner_only 事实 403。"""
+    def test_per_fact_acl_denial_is_indistinguishable_from_missing(self):
+        """按 ID verify 对未授权与未知事实返回同形 not_found。"""
         fid = self.fx.seed("jarvis 的私密事实", owner="jarvis",
                            visibility="owner_only")
         self.fx.bump(fid, "v2")
-        r = self._verify({"fact_ids": [fid]}, principal="mentor")
-        self.assertEqual(r.status_code, 403)
+        denied = self._verify({"fact_ids": [fid]}, principal="mentor")
+        missing = self._verify({"fact_ids": ["no-such-fact"]}, principal="mentor")
+        self.assertEqual(denied.status_code, 404)
+        self.assertEqual(denied.status_code, missing.status_code)
+        self.assertEqual(denied.json()["error"]["code"], "not_found")
+        self.assertEqual(denied.json()["error"]["code"], missing.json()["error"]["code"])
+        self.assertEqual(denied.json()["error"]["message"], missing.json()["error"]["message"])
+        self.assertNotIn(fid, denied.text)
 
     def test_empty_store_is_not_green(self):
         """空库：status=empty，不得输出「完好」。"""

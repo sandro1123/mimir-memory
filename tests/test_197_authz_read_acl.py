@@ -253,5 +253,42 @@ class TestConflictMutateAcl(_Base):
         self.assertEqual(self._state()[0], "dismissed")
 
 
+class TestFactReadNondisclosure(_Base):
+    def test_get_timeline_and_verify_hide_foreign_fact_existence(self):
+        fact_id = _fact(self.store, "mentor", SECRET_A)
+        cases = (
+            ("GET", f"/v8/facts/{fact_id}", None),
+            ("GET", f"/v8/facts/{fact_id}/timeline", None),
+            ("POST", "/v8/facts/verify", {"fact_ids": [fact_id]}),
+        )
+        for method, existing_url, body in cases:
+            with self.subTest(method=method, path=existing_url.split("/")[-1]):
+                request = self.client.get if method == "GET" else self.client.post
+                denied = request(existing_url, json=body, headers={
+                    "Authorization": f"Bearer {TOKENS['jarvis']}"}) if body is not None else request(
+                        existing_url, headers={"Authorization": f"Bearer {TOKENS['jarvis']}"})
+                missing_url = existing_url.replace(fact_id, "missing-fact-id")
+                missing = request(missing_url, json={"fact_ids": ["missing-fact-id"]}, headers={
+                    "Authorization": f"Bearer {TOKENS['jarvis']}"}) if method == "POST" else request(
+                        missing_url, headers={"Authorization": f"Bearer {TOKENS['jarvis']}"})
+                self.assertEqual(denied.status_code, 404, denied.text)
+                self.assertEqual(denied.status_code, missing.status_code)
+                self.assertEqual(denied.json()["error"]["code"], "not_found")
+                self.assertEqual(denied.json()["error"]["code"], missing.json()["error"]["code"])
+                self.assertEqual(denied.json()["error"]["message"], missing.json()["error"]["message"])
+                self.assertNotEqual(denied.json()["error"]["request_id"],
+                                    missing.json()["error"]["request_id"])
+                if method == "GET":
+                    self.assertEqual(denied.json()["error"]["message"], "resource not found")
+                self.assertNotIn(fact_id, denied.text)
+
+        with contextlib.closing(self.store.connect()) as connection:
+            audit_count = connection.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action LIKE 'security.%' "
+                "AND outcome='denied' AND actor_principal='jarvis'"
+            ).fetchone()[0]
+        self.assertGreaterEqual(audit_count, 3)
+
+
 if __name__ == "__main__":
     unittest.main()
