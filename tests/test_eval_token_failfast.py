@@ -18,8 +18,10 @@ SCRIPT = REPO_ROOT / "scripts" / "run_benchmarks.py"
 
 
 class TestGoldenRequiresExplicitToken(unittest.TestCase):
-    def test_missing_token_exits_before_any_query(self):
+    def _run(self, token):
         env = {k: v for k, v in os.environ.items() if k != "MIMIR_EVAL_TOKEN"}
+        if token is not None:
+            env["MIMIR_EVAL_TOKEN"] = token
         # Unroutable API: if the guard failed we would see a connection error,
         # not the usage error asserted below.
         env["MIMIR_EVAL_API"] = "http://127.0.0.1:9"
@@ -27,8 +29,19 @@ class TestGoldenRequiresExplicitToken(unittest.TestCase):
             [sys.executable, str(SCRIPT), "--golden"],
             cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120,
         )
-        self.assertEqual(proc.returncode, 2, proc.stderr)
-        self.assertIn("MIMIR_EVAL_TOKEN", proc.stderr)
+        return proc
+
+    def test_missing_or_blank_token_exits_before_any_query(self):
+        for token in (None, "", "   "):
+            with self.subTest(token=repr(token)):
+                proc = self._run(token)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn("MIMIR_EVAL_TOKEN", proc.stderr)
+
+    def test_present_token_passes_the_guard(self):
+        # The unroutable API then fails the run, but not with the guard error.
+        proc = self._run("dummy-eval-token")
+        self.assertNotIn("需要设置 MIMIR_EVAL_TOKEN", proc.stderr)
 
 
 if __name__ == "__main__":

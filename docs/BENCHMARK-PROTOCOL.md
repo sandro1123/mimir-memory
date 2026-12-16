@@ -26,7 +26,7 @@
 
 ```
 # 金标腿（打活服务，语料在仓内，无外部依赖）
-python scripts/run_benchmarks.py --golden --out report.json
+MIMIR_EVAL_TOKEN=<token> python scripts/run_benchmarks.py --golden --out report.json
 
 # 外部公开基准（一次性本地库，绝不往生产灌基准语料）
 python scripts/run_benchmarks.py --locomo data/locomo10.json --out report.json

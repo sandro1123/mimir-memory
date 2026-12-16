@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """1.1.0 一键跑分入口（可复现方法论的载体）。
 
-    python scripts/run_benchmarks.py --golden \
+    MIMIR_EVAL_TOKEN=<token> python scripts/run_benchmarks.py --golden \
         [--locomo PATH] [--longmemeval PATH] [--vector] [--out report.json]
 
 三条腿，各司其职：
@@ -294,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
         "run_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "results": {},
     }
-    if args.golden and not os.environ.get("MIMIR_EVAL_TOKEN"):
+    if args.golden and not os.environ.get("MIMIR_EVAL_TOKEN", "").strip():
         parser.error("--golden 需要设置 MIMIR_EVAL_TOKEN（1.10.0 起不再隐式读取 admin.token）")
     if args.golden:
         # 活服务面：floor 违规不再让进程吞声——非零退出供流水线阻断

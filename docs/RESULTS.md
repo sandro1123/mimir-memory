@@ -72,7 +72,7 @@
 |---|---|
 | 版本 | `1.1.0` / `schema_version=21` |
 | 运行时刻 | `2026-10-02T23:37:52+00:00`（= 10-03 07:37 CST） |
-| 跑法 | `python scripts/run_benchmarks.py --golden`（打**活生产** `http://127.0.0.1:8456`） |
+| 跑法 | `MIMIR_EVAL_TOKEN=<token> python scripts/run_benchmarks.py --golden`（打**活生产** `http://127.0.0.1:8456`） |
 | 语料 | 仓内 `mimir_v8/eval_suite.py::GOLDEN_SET`，24 条，无外部依赖 |
 | 引擎 | **全通道**（live `/v8/query` 标准装配层） |
 
