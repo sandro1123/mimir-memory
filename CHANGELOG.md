@@ -6,6 +6,14 @@
 
 ---
 
+## v1.10.1 — Unreleased · CDC 超长消息不再卡死
+
+- **CDC 单条超长消息跳过而非整批失败** — Hermes CDC 遇到超过 200000 字符的单条消息时跳过该条，按 rowid 记入结果 `skipped_oversize_rowids`，同批其余消息照常入库，cursor 正常前进；入库前剥离 NUL 字符。修复 2026-12-15 14:11 起生产 CDC 连续失败（一条以 NUL 开头、约 90 万字符的消息，SQLite `length()` 显示为 0）。上限抽为 `CONVERSATION_MESSAGE_MAX_CHARS`，数值不变。
+
+**运维侧 / Operations**：无 schema 迁移（仍为 21）；无配置变更。
+
+---
+
 ## v1.10.0 — Unreleased · Visible · 可见
 
 **发布准备中 / Release preparation only**：本节记录开发分支的变更，不代表已打 tag、部署或完成运维验收。Schema 仍为 21，无新增 schema 迁移。
