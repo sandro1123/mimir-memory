@@ -319,10 +319,18 @@ class TestSupersedeApi(unittest.TestCase):
         self.assertEqual(response.status_code, 422, response.text)
         self.assertEqual(self.fx.store.get_fact(old["fact_id"])["status"], "active")
 
-    def test_superseding_another_principals_fact_is_403(self):
+    def test_superseding_another_principals_fact_is_refused_without_disclosure(self):
+        # 1.10.0: the caller cannot read jarvis's fact, so the refusal is the
+        # same 404 as for a missing id (existence nondisclosure); a caller who
+        # can read it but not write it still gets 403 -- see
+        # tests/test_fact_write_nondisclosure.py.
         theirs = self.fx.make_fact(owner="jarvis", key="theirs", content="a")
+        before = self.fx.store.counts()["facts"]
         response = self._create("b", "new", supersedes=[theirs["fact_id"]])
-        self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertEqual(response.json()["error"]["message"], "resource not found")
+        self.assertNotIn(theirs["fact_id"], response.text)
+        self.assertEqual(self.fx.store.counts()["facts"], before)
         self.assertEqual(self.fx.store.get_fact(theirs["fact_id"])["status"], "active")
 
     def test_restore_brings_it_back_through_the_api(self):
