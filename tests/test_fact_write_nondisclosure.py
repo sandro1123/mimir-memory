@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient
 
 from mimir_v8.api import ServiceContext, create_app
 from mimir_v8.auth import TokenStore
+from mimir_v8.learning import LearningService
 from mimir_v8.query import QueryKernel
 from mimir_v8.schema import CreateFact, TombstoneFact
 from mimir_v8.store import CanonicalStore
@@ -71,7 +72,7 @@ class _Base(unittest.TestCase):
         ]}), encoding="utf-8")
         context = ServiceContext(
             store=self.store, token_store=TokenStore(token_path),
-            query=QueryKernel(self.store),
+            query=QueryKernel(self.store), learning=LearningService(self.store),
         )
         self.client = TestClient(create_app(context), raise_server_exceptions=False)
         created = _fact(self.store, "mentor", SENTINEL)
@@ -159,6 +160,34 @@ class TestWriteRoutesHideForeignFactExistence(_Base):
         self.assertEqual(denied.json()["error"]["message"],
                          missing.json()["error"]["message"])
         self.assertNotIn(self.fact_id, denied.text)
+        self.assertEqual(self.snapshot(), before)
+
+
+class TestLearningRoutesHideForeignFactExistence(_Base):
+    def test_forget_correct_feedback_answer_like_missing(self):
+        def bodies(fact_id):
+            v = self.version
+            return (
+                ("/v8/learning/forget", {"fact_id": fact_id, "expected_version": v,
+                                         "reason": "probe", "idempotency_key": "wnd-f"}),
+                ("/v8/learning/correct", {"fact_id": fact_id, "expected_version": v,
+                                          "corrected_content": "probe", "reason": "probe",
+                                          "idempotency_key": "wnd-c"}),
+                ("/v8/learning/feedback", {"fact_id": fact_id, "feedback_type": "useful",
+                                           "feedback_text": "probe", "idempotency_key": "wnd-b"}),
+            )
+        before = self.snapshot()
+        for (url, body), (_, mbody) in zip(bodies(self.fact_id), bodies(MISSING)):
+            with self.subTest(url=url):
+                denied = self.call("jarvis", "POST", url, json_body=body)
+                missing = self.call("jarvis", "POST", url, json_body=mbody)
+                self.assertEqual(denied.status_code, 404, denied.text)
+                self.assertEqual(missing.status_code, 404, missing.text)
+                self.assertEqual(denied.json()["error"]["message"], "resource not found")
+                self.assertEqual(denied.json()["error"]["message"],
+                                 missing.json()["error"]["message"])
+                self.assertNotIn(self.fact_id, denied.text)
+                self.assertNotIn(SENTINEL, denied.text)
         self.assertEqual(self.snapshot(), before)
 
 
