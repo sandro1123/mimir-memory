@@ -8,7 +8,12 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .learning import ConversationEnvelope, ConversationMessage, LearningService
+from .learning import (
+    CONVERSATION_MESSAGE_MAX_CHARS,
+    ConversationEnvelope,
+    ConversationMessage,
+    LearningService,
+)
 from .schema import ValidationError
 from .store import CanonicalStore, canonical_json, sha256_text, utc_now
 
@@ -108,13 +113,15 @@ class HermesStateCDC:
                 (last_rowid, limit),
             ).fetchall()
         if not rows:
-            return {"connector_id": self.connector_id, "messages_seen": 0, "sessions_ingested": 0, "last_message_rowid": last_rowid}
+            return {"connector_id": self.connector_id, "messages_seen": 0, "sessions_ingested": 0, "last_message_rowid": last_rowid, "skipped_oversize_rowids": []}
 
         groups: dict[str, list[sqlite3.Row]] = {}
         for row in rows:
             session_id = str(row["_session"] or "unknown")
             groups.setdefault(session_id, []).append(row)
         ingested = []
+        # 单条超长消息不得卡死整批：跳过并按 rowid 记录，cursor 照常前进。
+        skipped_oversize: list[int] = []
         for session_id, messages in groups.items():
             first_rowid = int(messages[0]["_rowid"])
             final_rowid = int(messages[-1]["_rowid"])
@@ -139,6 +146,16 @@ class HermesStateCDC:
             _raw_stamps = [v for v in _raw_stamps if _finite(v)]
             started_at = _ts_to_iso(min(_raw_stamps)) if _raw_stamps else None
             ended_at = _ts_to_iso(max(_raw_stamps)) if _raw_stamps else None
+            # NUL 会让 SQLite length() 截断、下游存储行为不一致，入库前剥离。
+            prepared = []
+            for item in messages:
+                content = str(item["_content"] or "").replace("\x00", "").strip()
+                if not content:
+                    continue
+                if len(content) > CONVERSATION_MESSAGE_MAX_CHARS:
+                    skipped_oversize.append(int(item["_rowid"]))
+                    continue
+                prepared.append((item, content))
             envelope = ConversationEnvelope(
                 connector_type="hermes_cdc",
                 connector_id=self.connector_id,
@@ -150,13 +167,12 @@ class HermesStateCDC:
                 messages=tuple(
                     ConversationMessage(
                         role=str(item["_role"] or "unknown") if str(item["_role"] or "unknown") in {"system", "user", "assistant", "tool", "developer", "unknown"} else "unknown",
-                        content=str(item["_content"] or "").strip(),
+                        content=content,
                         principal_id=str(item["_principal"]).strip() if item["_principal"] else None,
                         created_at=str(item["_created"]) if item["_created"] else None,
                         metadata={"hermes_rowid": int(item["_rowid"])},
                     )
-                    for item in messages
-                    if str(item["_content"] or "").strip()
+                    for item, content in prepared
                 ),
                 metadata={"first_message_rowid": first_rowid, "last_message_rowid": final_rowid},
                 idempotency_key=f"hermes-cdc:{self.connector_id}:{session_id}:{first_rowid}:{final_rowid}",
@@ -181,4 +197,5 @@ class HermesStateCDC:
             "sessions_ingested": len(ingested),
             "last_message_rowid": new_last,
             "ingestion_runs": ingested,
+            "skipped_oversize_rowids": skipped_oversize,
         }
