@@ -14,7 +14,7 @@ LOG_DIR="${TEST_GATE_LOG_DIR:-$HOME/.cache/mimir-test-gate}"
 mkdir -p "$LOG_DIR"
 
 case "$ROOT" in
-  "$HOME/.hermes/mimir"*) echo "拒绝在生产目录 ~/.hermes/mimir 跑测试（DEV-PROCESS 第 6 节）" >&2; exit 2 ;;
+  "$HOME/.hermes/mimir"*|/srv/mimir|/srv/mimir/*) echo "拒绝在生产目录 跑测试（DEV-PROCESS 第 6 节）" >&2; exit 2 ;;
 esac
 
 PYTEST=("$PY" -m pytest -q -p no:cacheprovider)

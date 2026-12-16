@@ -10,9 +10,9 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
+from ..config import MimirPaths
 from ..netsafe import safe_urlopen
 from .base import BaseCollector, CollectResult, CollectorError
 
@@ -31,7 +31,7 @@ def _parse_feed_xml(raw: str) -> ET.Element:
     return ET.fromstring(raw)
 
 
-CACHE_DIR = Path.home() / ".hermes" / "mimir" / "collect"
+CACHE_DIR = MimirPaths.from_env().cache_dir
 CACHE_FILE = CACHE_DIR / "rss_seen_urls.json"
 from ..tz import TZ  # noqa: E402  (configurable via MIMIR_TZ)
 

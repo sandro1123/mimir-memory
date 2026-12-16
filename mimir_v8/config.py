@@ -59,14 +59,16 @@ class MimirPaths:
                 f"missing variables: {', '.join(errors)}"
             )
 
+        # Legacy defaults apply only to unconfigured installations.
+        root = Path(home).expanduser() if home else Path.home() / ".hermes" / "mimir"
         return cls(
-            home=Path(home) if home else Path.home() / ".hermes" / "mimir",
-            config_file=Path(config_file) if config_file else Path.home() / ".hermes" / "mimir" / "mimir_config.yaml",
-            data_dir=Path(data_dir) if data_dir else Path.home() / ".hermes" / "mimir" / "data",
-            cache_dir=Path(cache_dir) if cache_dir else Path.home() / ".hermes" / "mimir" / "collect",
-            secrets_dir=Path(secrets_dir) if secrets_dir else Path.home() / ".hermes" / "mimir" / "secrets",
-            log_dir=Path(log_dir) if log_dir else Path.home() / ".hermes" / "mimir" / "logs",
-            vault_root=Path(vault_root) if vault_root else Path.home() / ".hermes" / "mimir" / "vault",  # issue #74
+            home=root,
+            config_file=Path(config_file) if config_file else root / "mimir_config.yaml",
+            data_dir=Path(data_dir) if data_dir else root / "data",
+            cache_dir=Path(cache_dir) if cache_dir else root / "collect",
+            secrets_dir=Path(secrets_dir) if secrets_dir else root / "secrets",
+            log_dir=Path(log_dir) if log_dir else root / "logs",
+            vault_root=Path(vault_root) if vault_root else root / "vault",  # issue #74
             connector_hermes_state_db=Path(hermes_db) if hermes_db else None,
         )
 

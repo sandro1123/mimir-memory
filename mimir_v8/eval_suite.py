@@ -297,8 +297,7 @@ def default_query_fn(
     read results[].fact_id plus summary/content for marker fallback.
     """
     if token is None:
-        token_path = Path.home() / ".hermes/mimir/secrets/clients/admin.token"
-        token = token_path.read_text().strip() if token_path.exists() else ""
+        token = os.environ.get("MIMIR_EVAL_TOKEN", "")
 
     def query(text: str, limit: int) -> dict[str, Any]:
         headers = {"Content-Type": "application/json"}
@@ -495,7 +494,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--api", default=DEFAULT_EVAL_API,
                         help="Mímir API base URL for --golden")
     parser.add_argument("--token", default=None,
-                        help="Bearer token (default: admin.token file or env)")
+                        help="Bearer token (default: MIMIR_EVAL_TOKEN)")
     return parser
 
 

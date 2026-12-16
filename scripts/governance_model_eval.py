@@ -25,6 +25,7 @@ import urllib.request
 from pathlib import Path
 
 from mimir_v8.governance import EVALUATION_PROMPT
+from mimir_v8.config import MimirPaths
 
 DB = str(Path(os.environ.get("MIMIR_DATA_DIR", ".")) / "canonical.db")
 MAGPIE_URL = os.environ.get("MIMIR_EVAL_MAGPIE_URL", "http://127.0.0.1:3430/v1")
@@ -42,7 +43,7 @@ def _env_value(path: Path, name: str) -> str:
 
 
 MAGPIE_KEY = os.environ.get("MAGPIE_API_KEY") or _env_value(Path.home() / ".hermes/.env", "MAGPIE_API_KEY")
-ROUTER_KEY = _env_value(Path.home() / ".hermes/mimir/secrets/evaluator.env", "MIMIR_EVALUATOR_API_KEY")
+ROUTER_KEY = _env_value(MimirPaths.from_env().secrets_dir / "evaluator.env", "MIMIR_EVALUATOR_API_KEY")
 
 MODELS = [
     # (label, base_url, key, model_id)
