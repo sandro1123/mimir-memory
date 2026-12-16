@@ -2013,18 +2013,24 @@ async def api_dashboard_health_light():
 
 
 # ── 启动入口 ──────────────────────────────────────────
-if __name__ == "__main__":
+def _cli(argv: list[str]) -> None:
+    """``hash-password`` prints a scrypt hash; no arguments runs a local dev server."""
+    if argv and argv[0] == "hash-password":
+        import getpass
+        pw = getpass.getpass("Dashboard password: ")
+        if not pw:
+            raise SystemExit("empty password")
+        if pw != getpass.getpass("Repeat: "):
+            raise SystemExit("passwords do not match")
+        print(hash_password(pw))
+        return
+    if argv:
+        raise SystemExit("usage: python -m dashboard.backend.main [hash-password]")
     import uvicorn
     port = int(os.environ.get("PORT", "8800"))
     uvicorn.run("main:app", host="127.0.0.1", port=port, reload=True)
 
+
 if __name__ == "__main__":  # pragma: no cover
-    import getpass
     import sys as _sys
-    if len(_sys.argv) > 1 and _sys.argv[1] == "hash-password":
-        pw = getpass.getpass("Dashboard password: ")
-        if pw != getpass.getpass("Repeat: "):
-            _sys.exit("passwords do not match")
-        print(hash_password(pw))
-    else:
-        _sys.exit("usage: python -m dashboard.backend.main hash-password")
+    _cli(_sys.argv[1:])
