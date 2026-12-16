@@ -7,7 +7,9 @@
 
 三条腿，各司其职：
 * --golden      打活服务（默认 http://127.0.0.1:8456，MIMIR_EVAL_API 可
-                覆盖）——生产真实质量哨兵，复用 eval_suite.GoldenSetBenchmark
+                覆盖）——生产真实质量哨兵，复用 eval_suite.GoldenSetBenchmark。
+                1.10.0 起必须显式设置 MIMIR_EVAL_TOKEN（不再隐式读 admin.token），
+                缺失时启动即报错，而不是跑出一串 401。
 * --locomo/--longmemeval
                 **一次性本地库**跑公开基准：语料 session → canonical
                 create_fact 写入（session_key 存 legacy_id），QueryKernel
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -291,6 +294,8 @@ def main(argv: list[str] | None = None) -> int:
         "run_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "results": {},
     }
+    if args.golden and not os.environ.get("MIMIR_EVAL_TOKEN"):
+        parser.error("--golden 需要设置 MIMIR_EVAL_TOKEN（1.10.0 起不再隐式读取 admin.token）")
     if args.golden:
         # 活服务面：floor 违规不再让进程吞声——非零退出供流水线阻断
         bench = GoldenSetBenchmark(query_fn=default_query_fn())

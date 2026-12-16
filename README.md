@@ -196,8 +196,8 @@ Mímir 严格恪守跑分三大纪律：**口径同行、到期兑现、连错�
 
 跑分执行入口：
 ```bash
-# 运行金标评测（打活服务，语料在仓内）
-python scripts/run_benchmarks.py --golden --out report.json
+# 运行金标评测（打活服务，语料在仓内；需显式提供只读评测 token）
+MIMIR_EVAL_TOKEN=<token> python scripts/run_benchmarks.py --golden --out report.json
 ```
 
 ---
