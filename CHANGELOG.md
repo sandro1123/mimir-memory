@@ -6,6 +6,10 @@
 
 ---
 
+## v1.10.1 — 未发布 · Unreleased
+
+- **看板运行 release 内代码 / Dashboard runs release code** — 新增 `scripts/systemd/mimir-dashboard.service` 模板：代码、前端、解释器均取自 `releases/current/dashboard` 与 `venvs/current`，切换 release 即切换看板。此前生产 unit 的 `WorkingDirectory` 指向 release 之外的手工副本，升级后仍跑旧代码，缺少 scrypt 口令、会话吊销、Secure cookie、去除服务端标题抓取等修复。README 同步。已有安装需按模板改 unit 并重启看板，另行审批。
+
 ## v1.10.0 — 2026-12-16 · Visible · 可见
 
 **阶段版本 / Stage release** · Schema 21，无迁移。2026-12-02 的预发布标签已改名为 `v1.10.0-pre` 保留追溯（从未发布或部署）；`v1.10.0` 指向合入下列全部修复后的提交。生产部署另行审批。

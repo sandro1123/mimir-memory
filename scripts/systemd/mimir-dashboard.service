@@ -1,0 +1,38 @@
+# Template: replace @MIMIR_HOME@, @MIMIR_DATA_DIR@, @USER@ and @DASHBOARD_HOST@
+# before installing to /etc/systemd/system/.
+# Code, frontend and interpreter all come from the active release
+# (releases/current + venvs/current), so switching a release also switches the
+# dashboard. Never point WorkingDirectory at a hand-copied backend outside the
+# release tree: it silently keeps old code after an upgrade.
+# @DASHBOARD_HOST@: 127.0.0.1 for loopback only, 0.0.0.0 for LAN access
+# (then restrict port 8800 to the LAN segment in the firewall).
+[Unit]
+Description=Mímir Dashboard API
+After=network.target mimir.service
+Wants=mimir.service
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+UMask=0077
+WorkingDirectory=@MIMIR_HOME@/releases/current/dashboard
+Environment=PYTHONPATH=@MIMIR_HOME@/releases/current
+Environment=MIMIR_HOME=@MIMIR_HOME@
+Environment=MIMIR_DATA_DIR=@MIMIR_DATA_DIR@
+Environment=MIMIR_CONFIG_FILE=@MIMIR_HOME@/mimir_config.yaml
+Environment=MIMIR_SECRETS_DIR=@MIMIR_HOME@/secrets
+Environment=MIMIR_CACHE_DIR=@MIMIR_HOME@/collect
+Environment=MIMIR_LOG_DIR=@MIMIR_HOME@/logs
+ExecStart=@MIMIR_HOME@/venvs/current/bin/python3 -m uvicorn backend.main:app --host @DASHBOARD_HOST@ --port 8800
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ReadWritePaths=@MIMIR_DATA_DIR@
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mimir-dashboard
+
+[Install]
+WantedBy=multi-user.target

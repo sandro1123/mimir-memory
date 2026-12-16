@@ -47,16 +47,25 @@ agents / opinions / skills / insight / system / symbolic / codegraph / federatio
 
 ## Production form · 生产部署形态
 
-生产以 systemd 常驻（推荐）· production runs under systemd:
+生产以 systemd 常驻（推荐）· production runs under systemd.
+模板见 `scripts/systemd/mimir-dashboard.service`，替换占位符后安装：
 
 ```ini
-# /etc/systemd/system/mimir-dashboard.service
+# /etc/systemd/system/mimir-dashboard.service（节选 · excerpt）
 [Service]
-WorkingDirectory=/home/<user>/mimir-dashboard
-ExecStart=<venv>/bin/python3 -m uvicorn backend.main:app --host 0.0.0.0 --port 8800
+WorkingDirectory=<MIMIR_HOME>/releases/current/dashboard
+Environment=PYTHONPATH=<MIMIR_HOME>/releases/current
+ExecStart=<MIMIR_HOME>/venvs/current/bin/python3 -m uvicorn backend.main:app --host 0.0.0.0 --port 8800
 Restart=always
 RestartSec=10
 ```
+
+> 代码、前端和解释器都取自当前 release（`releases/current` + `venvs/current`），
+> 切换 release 即切换看板。不要把 `WorkingDirectory` 指向 release 之外手工
+> 复制的后端目录——升级后它会悄悄停在旧代码上。
+> Code, frontend and interpreter all come from the active release, so a
+> release switch also switches the dashboard. Do not run a hand-copied
+> backend outside the release tree; it silently stays on old code.
 
 > 若需局域网访问，`--host` 用 `0.0.0.0`（`127.0.0.1` 只听本机回环），
 > 并在防火墙放行 8800（建议仅对内网段）。手工 `manage.sh`/nohup 启动的
@@ -82,8 +91,9 @@ Environment variables · 环境变量：
 | Var | Default | Purpose 用途 |
 |---|---|---|
 | `MIMIR_API` | `http://127.0.0.1:8456` | Mímir API 地址 · Mímir API URL |
-| `MIMIR_DATA_DIR` | `~/.hermes/mimir/data` | 数据目录 · data dir |
-| `MIMIR_SECRETS_DIR` | `~/.hermes/mimir/secrets` | 密钥目录 · secrets dir |
+| `MIMIR_HOME` | `~/.hermes/mimir` | 实例根目录 · instance root |
+| `MIMIR_DATA_DIR` | `$MIMIR_HOME/data` | 数据目录 · data dir |
+| `MIMIR_SECRETS_DIR` | `$MIMIR_HOME/secrets` | 密钥目录 · secrets dir |
 
 ## Docker
 
