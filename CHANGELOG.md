@@ -8,7 +8,8 @@
 
 ## v1.10.1 — 未发布 · Unreleased
 
-- **看板运行 release 内代码 / Dashboard runs release code** — 新增 `scripts/systemd/mimir-dashboard.service` 模板：代码、前端、解释器均取自 `releases/current/dashboard` 与 `venvs/current`，切换 release 即切换看板。此前生产 unit 的 `WorkingDirectory` 指向 release 之外的手工副本，升级后仍跑旧代码，缺少 scrypt 口令、会话吊销、Secure cookie、去除服务端标题抓取等修复。README 同步。已有安装需按模板改 unit 并重启看板，另行审批。
+- **看板运行 release 内代码 / Dashboard runs release code** — 新增 `scripts/systemd/mimir-dashboard.service` 模板：代码、前端、解释器均取自 `releases/current/dashboard` 与 `venvs/current`，切换 release 即切换看板。此前生产 unit 的 `WorkingDirectory` 指向 release 之外的手工副本，升级后仍跑旧代码，缺少 scrypt 口令、会话吊销、Secure cookie、去除服务端标题抓取等修复。README 同步。已有安装需按模板改 unit 并重启看板，另行审批。切换后可见变化：已登录会话需重新登录一次（会话格式变化）；`/api/source/add` 不再在服务端抓取页面标题（标题显示为 `网页: <url 前 60 字>`），并只接受 http(s) 地址。
+- **看板 `hash-password` 可用 / Dashboard hash-password** — `dashboard/backend/main.py` 原有两个入口块，第一个直接启动开发服务器，`python -m dashboard.backend.main hash-password` 实际走不到。合并为一个入口，旧 SHA-256 口令可按提示升级为 scrypt。
 
 ## v1.10.0 — 2026-12-16 · Visible · 可见
 

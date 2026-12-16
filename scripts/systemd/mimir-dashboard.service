@@ -29,7 +29,8 @@ Restart=always
 RestartSec=10
 NoNewPrivileges=true
 PrivateTmp=true
-ReadWritePaths=@MIMIR_DATA_DIR@
+# No ProtectSystem here, so ReadWritePaths would be a no-op; add both only
+# after listing every write path (data, cache, logs) and testing off-production.
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=mimir-dashboard
