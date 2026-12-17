@@ -71,7 +71,8 @@ class _Base(unittest.TestCase):
             store=self.store, token_store=TokenStore(token_path),
             query=QueryKernel(self.store), graph=self.graph,
         )
-        self.client = TestClient(create_app(context), raise_server_exceptions=False)
+        self.app = create_app(context)
+        self.client = TestClient(self.app, raise_server_exceptions=False)
         self.fact_a = _fact(self.store, "mentor", SECRET_A)
         self.fact_b = _fact(self.store, "mentor", SECRET_B)
 
@@ -282,6 +283,8 @@ class TestFactReadNondisclosure(_Base):
                     self.assertEqual(denied.json()["error"]["message"], "resource not found")
                 self.assertNotIn(fact_id, denied.text)
 
+        # 拒绝审计由后台线程异步写入，先排空队列再数行。
+        self.app.state.flush_denial_audits()
         with contextlib.closing(self.store.connect()) as connection:
             audit_count = connection.execute(
                 "SELECT COUNT(*) FROM audit_log WHERE action LIKE 'security.%' "

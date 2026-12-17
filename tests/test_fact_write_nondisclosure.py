@@ -74,7 +74,8 @@ class _Base(unittest.TestCase):
             store=self.store, token_store=TokenStore(token_path),
             query=QueryKernel(self.store), learning=LearningService(self.store),
         )
-        self.client = TestClient(create_app(context), raise_server_exceptions=False)
+        self.app = create_app(context)
+        self.client = TestClient(self.app, raise_server_exceptions=False)
         created = _fact(self.store, "mentor", SENTINEL)
         self.fact_id = created["fact_id"]
         self.version = self.store.get_fact(self.fact_id)["current_version"]
@@ -110,6 +111,8 @@ class _Base(unittest.TestCase):
             }
 
     def denied_audits(self, principal):
+        # 拒绝审计由后台线程异步写入，先排空队列再数行。
+        self.app.state.flush_denial_audits()
         with contextlib.closing(self.store.connect()) as connection:
             return connection.execute(
                 "SELECT COUNT(*) FROM audit_log WHERE action LIKE 'security.%' "
