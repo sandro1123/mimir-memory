@@ -129,12 +129,16 @@ class TestCdcOversizeMessage(unittest.TestCase):
             payload_json, aggregate_type, key = events[0]
             payload = json.loads(payload_json)
             self.assertEqual(aggregate_type, "connector_message")
-            self.assertEqual(key, "hermes-cdc-skip:test-oversize:2")
+            self.assertEqual(key, f"hermes-cdc-skip:test-oversize:2:{sha256_text(body)[:16]}")
             self.assertEqual(payload["hermes_rowid"], 2)
             self.assertEqual(payload["session_id"], "s1")
             self.assertEqual(payload["content_chars"], len(body))
             self.assertEqual(payload["content_sha256"], sha256_text(body))
             self.assertEqual(payload["limit_chars"], CONVERSATION_MESSAGE_MAX_CHARS)
+            self.assertEqual(payload["role"], "user")
+            self.assertEqual(payload["reason"], "oversize")
+            self.assertEqual(payload["hash_basis"], "utf8_after_nul_strip_and_trim")
+            self.assertEqual(payload["session_id_chars"], 2)
             self.assertNotIn("BODYMARKER", payload_json, "记录不得包含正文")
             with contextlib.closing(store.connect()) as c:
                 unexplained, _ = _event_hash_mismatches(c)
@@ -153,6 +157,48 @@ class TestCdcOversizeMessage(unittest.TestCase):
                 c.commit()
             _cdc(store, state).collect_once(actor_principal="mentor")
             self.assertEqual(len(_skip_events(canon)), 1, "cursor 回退重放不得重复记录")
+
+    def test_multiple_skips_across_sessions(self):
+        huge = "e" * (CONVERSATION_MESSAGE_MAX_CHARS + 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.db"
+            _make_state_db(state, [("a", "user", huge), ("b", "assistant", huge + "f"), ("a", "user", "ok")])
+            canon = Path(tmp) / "canonical.db"
+            result = _cdc(CanonicalStore(canon), state).collect_once(actor_principal="mentor")
+            rowids = sorted(json.loads(p)["hermes_rowid"] for p, _, _ in _skip_events(canon))
+            self.assertEqual(rowids, [1, 2], "同批跨会话的每条跳过都要留痕")
+            self.assertEqual(sorted(result["skipped_oversize_rowids"]), [1, 2])
+            self.assertEqual(_cursor(canon), 3)
+
+    def test_rowid_reuse_with_different_content_is_recorded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.db"
+            _make_state_db(state, [("s1", "user", "g" * (CONVERSATION_MESSAGE_MAX_CHARS + 1))])
+            canon = Path(tmp) / "canonical.db"
+            store = CanonicalStore(canon)
+            _cdc(store, state).collect_once(actor_principal="mentor")
+            with contextlib.closing(sqlite3.connect(state)) as c:
+                c.execute("UPDATE messages SET content=? WHERE id=1",
+                          ("h" * (CONVERSATION_MESSAGE_MAX_CHARS + 1),))
+                c.commit()
+            with contextlib.closing(sqlite3.connect(canon)) as c:
+                c.execute("UPDATE connector_checkpoints SET cursor_json=? WHERE connector_id='test-oversize'",
+                          (json.dumps({"last_message_rowid": 0}),))
+                c.commit()
+            _cdc(store, state).collect_once(actor_principal="mentor")
+            self.assertEqual(len(_skip_events(canon)), 2, "同 rowid 不同内容必须另记")
+
+    def test_abnormal_role_and_long_session_id_are_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.db"
+            sid = "s" * 500
+            _make_state_db(state, [(sid, "weird-role", "i" * (CONVERSATION_MESSAGE_MAX_CHARS + 1))])
+            canon = Path(tmp) / "canonical.db"
+            _cdc(CanonicalStore(canon), state).collect_once(actor_principal="mentor")
+            payload = json.loads(_skip_events(canon)[0][0])
+            self.assertEqual(payload["role"], "unknown")
+            self.assertEqual(payload["session_id"], sid[:128])
+            self.assertEqual(payload["session_id_chars"], 500)
 
     def test_no_skip_no_ledger_event(self):
         with tempfile.TemporaryDirectory() as tmp:
