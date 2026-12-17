@@ -65,7 +65,7 @@ class TestDenialAuditAfterResponse(unittest.TestCase):
             query=QueryKernel(self.store), learning=LearningService(self.store),
         )
         self.events: list[str] = []
-        app = create_app(context)
+        app = self.app = create_app(context)
         self.client = TestClient(_Probe(app, self.events), raise_server_exceptions=False)
         created = self.store.create_fact(CreateFact(
             content="adt owner-only body", summary="adt", owner_principal="mentor",
@@ -114,6 +114,7 @@ class TestDenialAuditAfterResponse(unittest.TestCase):
                 before = self.denied_audit_rows()
                 resp = self.call(method, url, body=body, params=params)
                 self.assertEqual(resp.status_code, 404, resp.text)
+                self.app.state.flush_denial_audits()
                 self.assertIn("audit", self.events, "denial must still be audited")
                 self.assertLess(
                     self.events.index("response_done"), self.events.index("audit"),

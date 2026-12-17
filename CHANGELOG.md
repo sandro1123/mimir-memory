@@ -11,7 +11,7 @@
 - **CDC 跳过消息持久留痕 / Durable CDC skip record** — Hermes CDC 跳过超长消息时，除结果里的 `skipped_oversize_rowids` 外，另在 `memory_events` 写一条 `connector.message_skipped_oversize` 事件，与 cursor 同事务提交。记录 connector、rowid、会话（截断到 128 字符并附原长度）、角色（归一到固定枚举）、字符数、SHA-256（口径为剥离 NUL 并去首尾空白后的 UTF-8 文本）和上限，不含正文；按 rowid 加内容哈希幂等，cursor 回退重放不重复记录，rowid 复用时不同消息另记。事件只写 `memory_events`、不入 outbox；按事实查看事件时间线时，邻近事件里可能出现这类记录。源消息仍只保留在 Hermes `state.db`，Mímir 不入库其内容。无 schema 变更；`insert_event()` 新增可选 `idempotency_key` 参数。
 - **看板运行 release 内代码 / Dashboard runs release code** — 新增 `scripts/systemd/mimir-dashboard.service` 模板：代码、前端、解释器均取自 `releases/current/dashboard` 与 `venvs/current`，切换 release 即切换看板。此前生产 unit 的 `WorkingDirectory` 指向 release 之外的手工副本，升级后仍跑旧代码，缺少 scrypt 口令、会话吊销、Secure cookie、去除服务端标题抓取等修复。README 同步。已有安装需按模板改 unit 并重启看板，另行审批。切换后可见变化：已登录会话需重新登录一次（会话格式变化）；`/api/source/add` 不再在服务端抓取页面标题（标题显示为 `网页: <url 前 60 字>`），并只接受 http(s) 地址。
 - **看板 `hash-password` 可用 / Dashboard hash-password** — `dashboard/backend/main.py` 原有两个入口块，第一个直接启动开发服务器，`python -m dashboard.backend.main hash-password` 实际走不到。合并为一个入口，旧 SHA-256 口令可按提示升级为 scrypt。
-- **拒绝审计不再拖慢 404 / Denial audit after response** — 无权读取或修改的事实，其拒绝审计原先在应答前同步写库，比"事实不存在"的 404 慢，响应耗时会泄露事实是否存在。现改为在 404 发出之后再写审计，审计内容和条数不变。
+- **缩小 404 耗时差 / Denial audit off the request path** — 无权读取或修改的事实，其拒绝审计原先在应答前同步写库，比"事实不存在"的 404 慢，耗时会泄露事实是否存在。现改为：404 发出后再入队，由单个后台线程写入（队列上限 1000，满则丢弃并计数）；审计主体、路径、方法在拒绝时固化；事实不存在时做等量的权限查询。**耗时差缩小，未证明完全消除**：不应据此宣称不可探测。
 
 ## v1.10.0 — 2026-12-16 · Visible · 可见
 
