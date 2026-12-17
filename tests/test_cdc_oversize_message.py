@@ -16,7 +16,17 @@ from pathlib import Path
 
 from mimir_v8.connectors import HermesStateCDC
 from mimir_v8.learning import CONVERSATION_MESSAGE_MAX_CHARS, LearningService
-from mimir_v8.store import CanonicalStore
+from mimir_v8.operations import _event_hash_mismatches
+from mimir_v8.store import CanonicalStore, sha256_text
+
+SKIP_EVENT = "connector.message_skipped_oversize"
+
+
+def _skip_events(db: Path):
+    with contextlib.closing(sqlite3.connect(db)) as c:
+        return c.execute(
+            "SELECT payload_json, aggregate_type, idempotency_key FROM memory_events "
+            "WHERE event_type=? ORDER BY event_seq", (SKIP_EVENT,)).fetchall()
 
 
 def _make_state_db(path: Path, rows) -> None:
@@ -104,6 +114,53 @@ class TestCdcOversizeMessage(unittest.TestCase):
 
             self.assertEqual(result["skipped_oversize_rowids"], [])
             self.assertEqual(result["sessions_ingested"], 1, "恰好等于上限的消息必须保留")
+
+    def test_skip_is_recorded_in_event_ledger_without_content(self):
+        body = "BODYMARKER-" + "x" * (CONVERSATION_MESSAGE_MAX_CHARS + 5)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.db"
+            _make_state_db(state, [("s1", "user", "ok"), ("s1", "user", body)])
+            canon = Path(tmp) / "canonical.db"
+            store = CanonicalStore(canon)
+            _cdc(store, state).collect_once(actor_principal="mentor")
+
+            events = _skip_events(canon)
+            self.assertEqual(len(events), 1, "每条跳过消息必须落一条持久记录")
+            payload_json, aggregate_type, key = events[0]
+            payload = json.loads(payload_json)
+            self.assertEqual(aggregate_type, "connector_message")
+            self.assertEqual(key, "hermes-cdc-skip:test-oversize:2")
+            self.assertEqual(payload["hermes_rowid"], 2)
+            self.assertEqual(payload["session_id"], "s1")
+            self.assertEqual(payload["content_chars"], len(body))
+            self.assertEqual(payload["content_sha256"], sha256_text(body))
+            self.assertEqual(payload["limit_chars"], CONVERSATION_MESSAGE_MAX_CHARS)
+            self.assertNotIn("BODYMARKER", payload_json, "记录不得包含正文")
+            with contextlib.closing(store.connect()) as c:
+                unexplained, _ = _event_hash_mismatches(c)
+            self.assertEqual(unexplained, [], "跳过记录的 payload_hash 必须通过账本校验")
+
+    def test_skip_record_is_idempotent_on_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.db"
+            _make_state_db(state, [("s1", "user", "d" * (CONVERSATION_MESSAGE_MAX_CHARS + 1))])
+            canon = Path(tmp) / "canonical.db"
+            store = CanonicalStore(canon)
+            _cdc(store, state).collect_once(actor_principal="mentor")
+            with contextlib.closing(sqlite3.connect(canon)) as c:
+                c.execute("UPDATE connector_checkpoints SET cursor_json=? WHERE connector_id='test-oversize'",
+                          (json.dumps({"last_message_rowid": 0}),))
+                c.commit()
+            _cdc(store, state).collect_once(actor_principal="mentor")
+            self.assertEqual(len(_skip_events(canon)), 1, "cursor 回退重放不得重复记录")
+
+    def test_no_skip_no_ledger_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.db"
+            _make_state_db(state, [("s1", "user", "正常")])
+            canon = Path(tmp) / "canonical.db"
+            _cdc(CanonicalStore(canon), state).collect_once(actor_principal="mentor")
+            self.assertEqual(_skip_events(canon), [])
 
 
 if __name__ == "__main__":
