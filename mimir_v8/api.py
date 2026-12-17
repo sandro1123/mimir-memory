@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import json
+import queue
 import re
 from contextlib import closing
 import threading
@@ -17,6 +18,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import AuthError, Principal, TokenStore
@@ -593,6 +595,9 @@ def _pending_audit(pending: dict | None) -> dict:
     }}
 
 
+DENIAL_AUDIT_QUEUE_MAX = 1000
+
+
 def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     app = FastAPI(
         title="Mímir REST API",
@@ -679,14 +684,85 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         except Exception:
             return "anonymous"
 
-    def _audit_denial(request: Request, code: str, reason: str) -> None:
+    def _write_denial_audit(actor: str, code: str, path: str, method: str, reason: str) -> None:
         try:
             context.store.write_audit(
-                _denial_actor(request), f"security.{code}", str(request.url.path),
-                {"method": request.method, "reason": reason}, outcome="denied",
+                actor, f"security.{code}", path,
+                {"method": method, "reason": reason}, outcome="denied",
             )
         except Exception:
-            pass  # audit must never break the denial response
+            # audit must never break the denial response, but a failure is not silent
+            logging.getLogger(__name__).warning("denial audit write failed", exc_info=True)
+
+    def _audit_denial(request: Request, code: str, reason: str) -> None:
+        _write_denial_audit(
+            _denial_actor(request), code, str(request.url.path), request.method, reason)
+
+    # Concealed fact denials are audited off the request path: one writer thread
+    # drains a bounded queue, so a flood of denied requests cannot occupy the
+    # shared thread pool or pile up unbounded write transactions. When the queue
+    # is full the audit is dropped and counted (app.state.denial_audit_dropped).
+    denial_queue: queue.Queue = queue.Queue(maxsize=DENIAL_AUDIT_QUEUE_MAX)
+    denial_state = {"dropped": 0, "reported": 0}
+    denial_lock = threading.Lock()
+    denial_stop = object()
+
+    def _report_dropped_denials() -> None:
+        with denial_lock:
+            missing = denial_state["dropped"] - denial_state["reported"]
+            denial_state["reported"] = denial_state["dropped"]
+        if missing > 0:
+            _write_denial_audit(
+                "system", "audit_dropped", "denial-audit-queue", "-",
+                f"{missing} denial audit(s) dropped: queue full")
+
+    def _denial_writer() -> None:
+        while True:
+            item = denial_queue.get()
+            try:
+                if item is denial_stop:
+                    return
+                _write_denial_audit(*item)
+                if denial_queue.empty():
+                    _report_dropped_denials()
+            except Exception:
+                logging.getLogger(__name__).exception("denial audit writer error")
+            finally:
+                denial_queue.task_done()
+
+    denial_thread = threading.Thread(target=_denial_writer, name="denial-audit", daemon=True)
+    denial_thread.start()
+
+    def _enqueue_denial(item: tuple) -> None:
+        try:
+            denial_queue.put_nowait(item)
+        except queue.Full:
+            with denial_lock:
+                denial_state["dropped"] += 1
+            logging.getLogger(__name__).warning("denial audit queue full; audit dropped")
+
+    def _stop_denial_writer() -> None:
+        try:
+            denial_queue.put(denial_stop, timeout=2)
+        except queue.Full:
+            return
+        denial_thread.join(timeout=5)
+
+    app.state.flush_denial_audits = denial_queue.join
+    app.state.stop_denial_audits = _stop_denial_writer
+    app.state.denial_audit_dropped = lambda: denial_state["dropped"]
+
+    _inner_lifespan = app.router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def _lifespan_with_audit_stop(application):
+        try:
+            async with _inner_lifespan(application) as state:
+                yield state
+        finally:
+            _stop_denial_writer()
+
+    app.router.lifespan_context = _lifespan_with_audit_stop
 
     @app.exception_handler(AuthError)
     async def auth_error(request: Request, exc: AuthError):
@@ -722,7 +798,16 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
 
     @app.exception_handler(NotFoundError)
     async def not_found_error(request: Request, exc: NotFoundError):
-        return JSONResponse(error_payload(request, "not_found", str(exc)), status_code=404)
+        deferred = list(getattr(request.state, "deferred_denials", None) or [])
+
+        async def write_deferred_audits() -> None:
+            for item in deferred:
+                _enqueue_denial(item)
+
+        return JSONResponse(
+            error_payload(request, "not_found", str(exc)), status_code=404,
+            background=BackgroundTask(write_deferred_audits) if deferred else None,
+        )
 
     # 1.9.4: the database is behind the runtime (e.g. the #44 status CHECK
     # was never widened). The request is valid; the store is not ready for it.
@@ -771,20 +856,38 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 f"fact {permission} permission is denied", 403, "acl_denied"
             )
 
-    def conceal_fact_denial(request: Request, reason: str) -> None:
-        _audit_denial(request, "acl_denied", reason)
+    def conceal_fact_denial(request: Request, identity: Principal, reason: str) -> None:
+        # The audit is queued after the 404 has been sent (see not_found_error).
+        # Writing it first made the denied path slower than the missing path.
+        # Actor, path and method are captured now as plain values, so the audit
+        # does not depend on the request or a second authentication later.
+        pending = getattr(request.state, "deferred_denials", None)
+        if pending is None:
+            pending = request.state.deferred_denials = []
+        pending.append((identity.principal_id, "acl_denied", str(request.url.path),
+                        request.method, reason))
         raise NotFoundError("resource not found")
+
+    def equalize_missing_fact(identity: Principal, fact_id: str, permission: str = "read") -> None:
+        """Do the ACL lookups a denied request would do, so a missing id costs the same."""
+        acl_args = dict(is_admin=identity.is_admin, roles=set(identity.roles))
+        try:
+            context.store.can_read(fact_id, identity.principal_id, **acl_args)
+            if permission != "read":
+                context.store.can_access(fact_id, identity.principal_id, permission, **acl_args)
+        except Exception:
+            pass
 
     def require_readable_fact(
         request: Request, identity: Principal, fact: dict, *, require_owner: bool = False,
     ) -> None:
         if require_owner and not identity.can_act_as(fact["owner_principal"]):
-            conceal_fact_denial(request, "owner boundary denied fact read")
+            conceal_fact_denial(request, identity, "owner boundary denied fact read")
         if not context.store.can_read(
             fact["fact_id"], identity.principal_id,
             is_admin=identity.is_admin, roles=set(identity.roles),
         ):
-            conceal_fact_denial(request, "fact read ACL denied")
+            conceal_fact_denial(request, identity, "fact read ACL denied")
 
     def load_fact_for(
         request: Request, identity: Principal, fact_id: str, permission: str,
@@ -799,6 +902,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         try:
             fact = context.store.get_fact(fact_id)
         except NotFoundError as exc:
+            equalize_missing_fact(identity, fact_id, permission)
             raise NotFoundError("resource not found") from exc
         # Tombstoned facts are unreadable even to their owner, yet the owner
         # keeps delete (restore) on them, so holding the requested permission
@@ -809,7 +913,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             or context.store.can_access(
                 fact["fact_id"], identity.principal_id, permission, **acl_args)
         ):
-            conceal_fact_denial(request, f"fact {permission} denied: not readable")
+            conceal_fact_denial(request, identity, f"fact {permission} denied: not readable")
         require_fact_permission(identity, fact, permission)
         return fact
 
@@ -1416,6 +1520,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         try:
             fact = context.store.get_fact(fact_id)
         except NotFoundError as exc:
+            equalize_missing_fact(identity, fact_id, "read")
             raise NotFoundError("resource not found") from exc
         require_readable_fact(request, identity, fact, require_owner=True)
         try:
@@ -1484,6 +1589,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         try:
             fact = context.store.get_fact(fact_id)
         except NotFoundError as exc:
+            equalize_missing_fact(identity, fact_id, "read")
             raise NotFoundError("resource not found") from exc
         require_readable_fact(request, identity, fact)
         return fact
@@ -1512,6 +1618,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 try:
                     fact = context.store.get_fact(fact_id)
                 except NotFoundError as exc:
+                    equalize_missing_fact(identity, fact_id, "read")
                     raise NotFoundError("resource not found") from exc
                 require_readable_fact(request, identity, fact)
                 reports.append(verify_lineage_chain(context.store, fact_id))
