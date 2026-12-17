@@ -64,7 +64,8 @@ def sha256_text(value: str) -> str:
 
 def insert_event(connection: sqlite3.Connection, *, aggregate_type: str, aggregate_id: str,
                  aggregate_version: int, event_type: str, actor: str, payload: dict,
-                 occurred_at: str | None = None, event_id: str | None = None) -> str:
+                 occurred_at: str | None = None, event_id: str | None = None,
+                 idempotency_key: str | None = None) -> str:
     """Append one memory_events row whose payload_hash is sha256(payload_json).
 
     Issue #97: nine writers hashed a self-invented string instead of the
@@ -77,10 +78,12 @@ def insert_event(connection: sqlite3.Connection, *, aggregate_type: str, aggrega
     connection.execute(
         """INSERT INTO memory_events(
             event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
-            actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash,
+            idempotency_key
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
         (event_id, aggregate_type, aggregate_id, aggregate_version, event_type, actor,
-         new_id(), new_id(), occurred_at or utc_now(), payload_json, sha256_text(payload_json)),
+         new_id(), new_id(), occurred_at or utc_now(), payload_json, sha256_text(payload_json),
+         idempotency_key),
     )
     return event_id
 

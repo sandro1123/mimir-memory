@@ -15,7 +15,12 @@ from .learning import (
     LearningService,
 )
 from .schema import ValidationError
-from .store import CanonicalStore, canonical_json, sha256_text, utc_now
+from .store import CanonicalStore, canonical_json, insert_event, sha256_text, utc_now
+
+SKIP_EVENT_TYPE = "connector.message_skipped_oversize"
+SKIP_SESSION_ID_MAX = 128
+SKIP_HASH_BASIS = "utf8_after_nul_strip_and_trim"
+_SKIP_ROLES = frozenset({"system", "user", "assistant", "tool", "developer", "unknown"})
 
 
 class ConnectorError(RuntimeError):
@@ -122,6 +127,9 @@ class HermesStateCDC:
         ingested = []
         # 单条超长消息不得卡死整批：跳过并按 rowid 记录，cursor 照常前进。
         skipped_oversize: list[int] = []
+        # 跳过记录落 memory_events（不含正文，只存长度与哈希），与 cursor 同事务提交，
+        # 事后可按 rowid 回 Hermes 源库定位；源消息本身仍保留在 state.db。
+        skip_records: list[dict] = []
         for session_id, messages in groups.items():
             first_rowid = int(messages[0]["_rowid"])
             final_rowid = int(messages[-1]["_rowid"])
@@ -154,6 +162,21 @@ class HermesStateCDC:
                     continue
                 if len(content) > CONVERSATION_MESSAGE_MAX_CHARS:
                     skipped_oversize.append(int(item["_rowid"]))
+                    # 事件表不可改不可删：role 归一到枚举，session_id 截断并附原长度。
+                    raw_role = str(item["_role"] or "unknown")
+                    skip_records.append({
+                        "connector_id": self.connector_id,
+                        "hermes_rowid": int(item["_rowid"]),
+                        "session_id": session_id[:SKIP_SESSION_ID_MAX],
+                        "session_id_chars": len(session_id),
+                        "role": raw_role if raw_role in _SKIP_ROLES else "unknown",
+                        # 口径：剥离 NUL 并 strip() 后的 UTF-8 文本，不是源库原始列。
+                        "content_chars": len(content),
+                        "content_sha256": sha256_text(content),
+                        "hash_basis": SKIP_HASH_BASIS,
+                        "limit_chars": CONVERSATION_MESSAGE_MAX_CHARS,
+                        "reason": "oversize",
+                    })
                     continue
                 prepared.append((item, content))
             envelope = ConversationEnvelope(
@@ -191,6 +214,21 @@ class HermesStateCDC:
                 "INSERT INTO connector_checkpoints(connector_id,connector_type,cursor_json,source_hash,status,updated_at,last_error_code) VALUES(?,?,?,?,?,?,NULL) ON CONFLICT(connector_id) DO UPDATE SET connector_type=excluded.connector_type,cursor_json=excluded.cursor_json,source_hash=excluded.source_hash,status='active',updated_at=excluded.updated_at,last_error_code=NULL",
                 (self.connector_id, "hermes_cdc", canonical_json(cursor), source_hash, "active", now),
             )
+            for record in skip_records:
+                # 键含内容哈希前缀：state.db 重建或 rowid 复用时，不同消息不会被误判为已记录。
+                # 只写 memory_events，不入 outbox，投影器不处理此类事件。
+                key = (f"hermes-cdc-skip:{self.connector_id}:{record['hermes_rowid']}:"
+                       f"{record['content_sha256'][:16]}")
+                if connection.execute(
+                    "SELECT 1 FROM memory_events WHERE idempotency_key=?", (key,)
+                ).fetchone():
+                    continue
+                insert_event(
+                    connection, aggregate_type="connector_message",
+                    aggregate_id=f"{self.connector_id}:{record['hermes_rowid']}",
+                    aggregate_version=1, event_type=SKIP_EVENT_TYPE, actor=actor_principal,
+                    payload=record, occurred_at=now, idempotency_key=key,
+                )
         return {
             "connector_id": self.connector_id,
             "messages_seen": len(rows),
