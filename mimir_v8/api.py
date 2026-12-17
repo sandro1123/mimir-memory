@@ -691,7 +691,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 {"method": method, "reason": reason}, outcome="denied",
             )
         except Exception:
-            pass  # audit must never break the denial response
+            # audit must never break the denial response, but a failure is not silent
+            logging.getLogger(__name__).warning("denial audit write failed", exc_info=True)
 
     def _audit_denial(request: Request, code: str, reason: str) -> None:
         _write_denial_audit(
@@ -702,27 +703,66 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     # shared thread pool or pile up unbounded write transactions. When the queue
     # is full the audit is dropped and counted (app.state.denial_audit_dropped).
     denial_queue: queue.Queue = queue.Queue(maxsize=DENIAL_AUDIT_QUEUE_MAX)
-    denial_dropped = {"count": 0}
+    denial_state = {"dropped": 0, "reported": 0}
+    denial_lock = threading.Lock()
+    denial_stop = object()
+
+    def _report_dropped_denials() -> None:
+        with denial_lock:
+            missing = denial_state["dropped"] - denial_state["reported"]
+            denial_state["reported"] = denial_state["dropped"]
+        if missing > 0:
+            _write_denial_audit(
+                "system", "audit_dropped", "denial-audit-queue", "-",
+                f"{missing} denial audit(s) dropped: queue full")
 
     def _denial_writer() -> None:
         while True:
             item = denial_queue.get()
             try:
+                if item is denial_stop:
+                    return
                 _write_denial_audit(*item)
+                if denial_queue.empty():
+                    _report_dropped_denials()
+            except Exception:
+                logging.getLogger(__name__).exception("denial audit writer error")
             finally:
                 denial_queue.task_done()
 
-    threading.Thread(target=_denial_writer, name="denial-audit", daemon=True).start()
+    denial_thread = threading.Thread(target=_denial_writer, name="denial-audit", daemon=True)
+    denial_thread.start()
 
     def _enqueue_denial(item: tuple) -> None:
         try:
             denial_queue.put_nowait(item)
         except queue.Full:
-            denial_dropped["count"] += 1
+            with denial_lock:
+                denial_state["dropped"] += 1
             logging.getLogger(__name__).warning("denial audit queue full; audit dropped")
 
+    def _stop_denial_writer() -> None:
+        try:
+            denial_queue.put(denial_stop, timeout=2)
+        except queue.Full:
+            return
+        denial_thread.join(timeout=5)
+
     app.state.flush_denial_audits = denial_queue.join
-    app.state.denial_audit_dropped = lambda: denial_dropped["count"]
+    app.state.stop_denial_audits = _stop_denial_writer
+    app.state.denial_audit_dropped = lambda: denial_state["dropped"]
+
+    _inner_lifespan = app.router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def _lifespan_with_audit_stop(application):
+        try:
+            async with _inner_lifespan(application) as state:
+                yield state
+        finally:
+            _stop_denial_writer()
+
+    app.router.lifespan_context = _lifespan_with_audit_stop
 
     @app.exception_handler(AuthError)
     async def auth_error(request: Request, exc: AuthError):
@@ -760,7 +800,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     async def not_found_error(request: Request, exc: NotFoundError):
         deferred = list(getattr(request.state, "deferred_denials", None) or [])
 
-        def write_deferred_audits() -> None:
+        async def write_deferred_audits() -> None:
             for item in deferred:
                 _enqueue_denial(item)
 

@@ -121,6 +121,22 @@ class TestDenialAuditAfterResponse(unittest.TestCase):
                     f"audit written before the response was sent: {self.events}")
                 self.assertEqual(self.denied_audit_rows() - before, 1)
 
+    def test_writer_survives_a_failed_audit_write(self):
+        inner = self.store.write_audit
+        calls = {"n": 0}
+
+        def flaky(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("boom")
+            return inner(*args, **kwargs)
+
+        with mock.patch.object(self.store, "write_audit", side_effect=flaky):
+            for _ in range(2):
+                self.call("GET", f"/v8/facts/{self.fact_id}")
+            self.app.state.flush_denial_audits()
+        self.assertEqual(self.denied_audit_rows(), 1, "second audit must still be written")
+
     def test_missing_fact_writes_no_audit(self):
         for method, url, body, params in self.cases(MISSING):
             with self.subTest(method=method, url=url):
