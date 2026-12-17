@@ -17,6 +17,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import AuthError, Principal, TokenStore
@@ -722,7 +723,16 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
 
     @app.exception_handler(NotFoundError)
     async def not_found_error(request: Request, exc: NotFoundError):
-        return JSONResponse(error_payload(request, "not_found", str(exc)), status_code=404)
+        deferred = list(getattr(request.state, "deferred_denials", None) or [])
+
+        def write_deferred_audits() -> None:
+            for code, reason in deferred:
+                _audit_denial(request, code, reason)
+
+        return JSONResponse(
+            error_payload(request, "not_found", str(exc)), status_code=404,
+            background=BackgroundTask(write_deferred_audits) if deferred else None,
+        )
 
     # 1.9.4: the database is behind the runtime (e.g. the #44 status CHECK
     # was never widened). The request is valid; the store is not ready for it.
@@ -772,7 +782,13 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             )
 
     def conceal_fact_denial(request: Request, reason: str) -> None:
-        _audit_denial(request, "acl_denied", reason)
+        # The audit row is written after the 404 has been sent (see
+        # not_found_error). Writing it first made the denied path slower than
+        # the missing path, so latency revealed whether a fact exists.
+        pending = getattr(request.state, "deferred_denials", None)
+        if pending is None:
+            pending = request.state.deferred_denials = []
+        pending.append(("acl_denied", reason))
         raise NotFoundError("resource not found")
 
     def require_readable_fact(
