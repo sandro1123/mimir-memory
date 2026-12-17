@@ -70,6 +70,7 @@ CODENAMES = {
     "1.9.5": "Tenant Wall · 隔离租户",
     "1.9.6": "Read Wall · 读侧收口",
     "1.10.0": "Visible · 可见",
+    "1.10.1": "Visible · 可见（阶段收口）",
 }
 CODENAME_FALLBACK = "未登记（版本代号表缺此号）"
 

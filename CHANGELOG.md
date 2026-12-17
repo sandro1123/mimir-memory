@@ -6,7 +6,13 @@
 
 ---
 
-## v1.10.1 — 未发布 · Unreleased
+## v1.10.1 — 2026-12-18 · Visible · 可见（阶段收口）
+
+**阶段收口版 / Stage closeout** · Schema 21，无迁移。收口 1.10.0 部署后遗留的看板、CDC 留痕与存在性耗时差问题；`v1.10.0` tag 不动。
+
+**运维侧 / Operations**：生产看板 unit 已于 2026-12-17 01:04 CST 改为从 `releases/current/dashboard` 运行（仓库外配置，已登记部署锁）；本版部署只需按发版流程切换两个 `current` 并重启 `mimir.service`，看板随 release 切换，无需再改 unit。
+
+**已知问题 / Known issues**：404 耗时差只缩小未消除，不应宣称不可探测；timeline、verify、feedback、v7 `/delete` 路径无专门耗时测试；每次 `create_app` 起一个审计写线程，测试中不会停止；强杀进程会丢失队列内未写入的拒绝审计。
 
 - **CDC 跳过消息持久留痕 / Durable CDC skip record** — Hermes CDC 跳过超长消息时，除结果里的 `skipped_oversize_rowids` 外，另在 `memory_events` 写一条 `connector.message_skipped_oversize` 事件，与 cursor 同事务提交。记录 connector、rowid、会话（截断到 128 字符并附原长度）、角色（归一到固定枚举）、字符数、SHA-256（口径为剥离 NUL 并去首尾空白后的 UTF-8 文本）和上限，不含正文；按 rowid 加内容哈希幂等，cursor 回退重放不重复记录，rowid 复用时不同消息另记。事件只写 `memory_events`、不入 outbox；按事实查看事件时间线时，邻近事件里可能出现这类记录。源消息仍只保留在 Hermes `state.db`，Mímir 不入库其内容。无 schema 变更；`insert_event()` 新增可选 `idempotency_key` 参数。
 - **看板运行 release 内代码 / Dashboard runs release code** — 新增 `scripts/systemd/mimir-dashboard.service` 模板：代码、前端、解释器均取自 `releases/current/dashboard` 与 `venvs/current`，切换 release 即切换看板。此前生产 unit 的 `WorkingDirectory` 指向 release 之外的手工副本，升级后仍跑旧代码，缺少 scrypt 口令、会话吊销、Secure cookie、去除服务端标题抓取等修复。README 同步。已有安装需按模板改 unit 并重启看板，另行审批。切换后可见变化：已登录会话需重新登录一次（会话格式变化）；`/api/source/add` 不再在服务端抓取页面标题（标题显示为 `网页: <url 前 60 字>`），并只接受 http(s) 地址。
