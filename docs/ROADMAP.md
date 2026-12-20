@@ -13,7 +13,9 @@
 
 ## 1.10.1（收尾中）
 
-发布源切换、CDC 跳过账本、404 计时差收窄（#122–#124 已合并）、`MIMIR_HOME` 单变量语义收尾、CHANGELOG/README/ARCHITECTURE 版本文字更新。
+发布源切换、CDC 跳过账本、404 计时差收窄（#122–#124 已合并）、CHANGELOG/README/ARCHITECTURE 版本文字更新。
+
+> 更正（2026-12-20 审计）：`MIMIR_HOME` 单变量语义收尾、移除隐式 `admin.token` 读取实际已在 1.10.0 完成（`config.py:28`、`run_benchmarks.py` 已要求显式 `MIMIR_EVAL_TOKEN`），从本版收尾清单移除，不再是待办。
 
 ## 1.11.0 安全加固 + 运维工具台
 
