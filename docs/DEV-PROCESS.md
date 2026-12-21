@@ -22,6 +22,18 @@
 | n100 `~/work/wt/mimir-<topic>` | 每个任务一个 worktree | 任务结束即删 |
 | n100 `~/.hermes/mimir` | **生产** | 不改代码；数据目录 `v9/production-*` 不直接动；`releases/current` 和 `venvs/current` 只在部署时一起切 |
 
+### 1.1 写入路径安全边界（G01，2026-12-20 审计钉死）
+
+三条写路径防护程度不同，改动前先确认没有破坏这个边界（回归测试：`tests/test_g01_write_boundary.py`；完整审计：`audits/2026-12-20-mimir-g01-poisoning-defense-audit.md`）：
+
+| 路径 | 防护 | 行为 |
+|:--|:--|:--|
+| `POST /v8/facts`（mimir_write） | 无 | 立即落库，不脱敏不扫描——**设计如此**，principal 对自己的断言默认可信 |
+| `POST /v8/learning/remember`（mimir_remember） | 仅 DLP 脱敏密钥/口令 | 止步 Candidate，人工 review 前不生效，不扫描指令注入 |
+| 采集管道（worker.py/reporting.py 自动抓取） | `Evaluator.evaluate()` 完整注入模式扫描 | 命中直接隔离，不进 LLM 不落库 |
+
+给 `mimir_write` 加注入扫描是产品决策，不是显而易见的 bug 修复——改动前先过主流程第 2 步的方案确认。
+
 ## 2. 主流程
 
 1. **需求**：来自先生、审计、告警或 backlog。复杂改动先写方案到 `docs/plans/`：问题、范围与不做项、验收标准、风险与回滚、测试清单、是否涉及 schema 迁移
