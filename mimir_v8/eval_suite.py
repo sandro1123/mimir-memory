@@ -35,6 +35,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
+from urllib.parse import urlsplit
 
 GENERATOR = "mimir-eval/12.1.0"
 PROVENANCE_SYNTHETIC = "synthetic"
@@ -287,9 +288,24 @@ GOLDEN_FLOORS: dict[str, float] = {
 }
 
 
+class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def open_without_redirects(request: urllib.request.Request, *, timeout: int):
+    """Open a probe without redirecting it or proxying literal loopback."""
+    handlers = [_RejectRedirects()]
+    if urlsplit(request.full_url).hostname in ("127.0.0.1", "::1"):
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
+
+
 def default_query_fn(
     api: str = DEFAULT_EVAL_API,
     token: str | None = None,
+    *,
+    follow_redirects: bool = True,
 ) -> Callable[[str, int], dict[str, Any]]:
     """Build the live /v8/query adapter (urllib + optional Bearer token).
 
@@ -307,7 +323,8 @@ def default_query_fn(
         request = urllib.request.Request(
             f"{api.rstrip('/')}/v8/query", data=body, headers=headers, method="POST"
         )
-        with urllib.request.urlopen(request, timeout=30) as response:
+        opener = urllib.request.urlopen if follow_redirects else open_without_redirects
+        with opener(request, timeout=30) as response:
             data = json.loads(response.read())
         rows = data.get("results", [])
         return {
