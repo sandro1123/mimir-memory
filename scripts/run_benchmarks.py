@@ -40,8 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mimir_v8.benchmarks_external import (load_json_path, load_locomo,  # noqa: E402
                                           load_longmemeval,
                                           run_external_benchmark)
-from mimir_v8.eval_suite import (FLOOR_HIT_RATE_3, FLOOR_HIT_RATE_10,  # noqa: E402
-                                 GOLDEN_FLOORS, GoldenSetBenchmark,
+from mimir_v8.eval_suite import (GOLDEN_FLOORS, GoldenSetBenchmark,  # noqa: E402
                                  default_query_fn)
 from mimir_v8.query import MAX_QUERY_LIMIT  # noqa: E402  ← 引擎硬顶单一真相源
 from mimir_v8.schema import (CreateFact, MIMIR_VERSION, SCHEMA_VERSION,  # noqa: E402
@@ -251,7 +250,7 @@ def _parse_top_k(value: str) -> tuple[int, ...]:
         ks = tuple(sorted({int(part) for part in value.split(",") if part.strip()}))
     except ValueError:
         raise argparse.ArgumentTypeError(
-            f"--top-k 需为逗号分隔的正整数，收到 {value!r}")
+            f"--top-k 需为逗号分隔的正整数，收到 {value!r}") from None
     if not ks or any(k <= 0 for k in ks):
         raise argparse.ArgumentTypeError(f"--top-k 需全为正整数，收到 {value!r}")
     if ks[-1] > MAX_QUERY_LIMIT:
@@ -265,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Mímir 可复现跑分入口")
     parser.add_argument("--golden", action="store_true",
                         help="金标 24 条打活服务")
+    parser.add_argument("--no-redirects", action="store_true",
+                        help="金标 HTTP 请求不跟随重定向")
     parser.add_argument("--locomo", default=None, help="LOCOMO JSON 路径")
     parser.add_argument("--longmemeval", default=None,
                         help="LongMemEval JSON 路径")
@@ -298,7 +299,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--golden 需要设置 MIMIR_EVAL_TOKEN（1.10.0 起不再隐式读取 admin.token）")
     if args.golden:
         # 活服务面：floor 违规不再让进程吞声——非零退出供流水线阻断
-        bench = GoldenSetBenchmark(query_fn=default_query_fn())
+        bench = GoldenSetBenchmark(
+            query_fn=default_query_fn(follow_redirects=False)
+            if args.no_redirects else default_query_fn()
+        )
         golden = bench.run()
         golden["floors"] = GOLDEN_FLOORS
         golden["floor_breached"] = bool(golden["summary"]["failed_floors"])
