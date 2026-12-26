@@ -13,15 +13,24 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from cryptography.exceptions import InvalidTag
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from ..store import CanonicalStore, new_id, utc_now
 from contextlib import closing
+
+logger = logging.getLogger("mimir_v8.federation")
 
 #: v14.0 additive DDL — append-only CRDT event stream + peer registry.
 FEDERATION_STATEMENTS = (
@@ -70,6 +79,52 @@ def generate_key() -> str:
     return Fernet.generate_key().decode("ascii")
 
 
+@dataclass(frozen=True)
+class IdentityKeypair:
+    """One node's v2 identity: Ed25519 (signing) + X25519 (ECDH).
+
+    All four fields are base64 (urlsafe) encoded raw key bytes — not PEM —
+    so they round-trip through the same TEXT columns the legacy Fernet key
+    already uses.
+    """
+
+    ed25519_private_key: str
+    ed25519_public_key: str
+    x25519_private_key: str
+    x25519_public_key: str
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def _b64d(encoded: str) -> bytes:
+    return base64.urlsafe_b64decode(encoded.encode("ascii"))
+
+
+def generate_identity_keypair() -> IdentityKeypair:
+    """Fresh Ed25519 signing + X25519 ECDH key pair (G03 v2 identity).
+
+    Raw-bytes + base64, mirroring generate_key()'s simplicity — no PEM
+    envelopes, no passphrase, nothing version-sensitive to parse later.
+    """
+    signing_key = ed25519.Ed25519PrivateKey.generate()
+    exchange_key = x25519.X25519PrivateKey.generate()
+    raw = serialization.Encoding.Raw
+    private_fmt = serialization.PrivateFormat.Raw
+    public_fmt = serialization.PublicFormat.Raw
+    return IdentityKeypair(
+        ed25519_private_key=_b64(signing_key.private_bytes(
+            raw, private_fmt, serialization.NoEncryption())),
+        ed25519_public_key=_b64(signing_key.public_key().public_bytes(
+            raw, public_fmt)),
+        x25519_private_key=_b64(exchange_key.private_bytes(
+            raw, private_fmt, serialization.NoEncryption())),
+        x25519_public_key=_b64(exchange_key.public_key().public_bytes(
+            raw, public_fmt)),
+    )
+
+
 def encrypt_envelope(payload: dict, key: str) -> str:
     """Serialize+encrypt one payload dict into a Fernet token string."""
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
@@ -91,6 +146,93 @@ def decrypt_envelope(token: str, key: str) -> dict:
         return json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise FederationError("envelope payload is not valid JSON") from exc
+
+
+# ── G03 v2: recipient-specific envelope encryption ─────────────────────
+#
+# Replaces "encrypt with my own shared key" (any past handshake partner can
+# decrypt) with per-recipient X25519 ECDH + HKDF + AES-256-GCM: only the
+# holder of the recipient's X25519 private key can derive the same
+# symmetric key. Static keys only (no per-message ephemeral exchange) —
+# forward secrecy is explicitly out of scope for this cut, see design doc
+# §4/§9.
+
+def derive_shared_key(our_x25519_private: str, their_x25519_public: str,
+                       context: bytes) -> bytes:
+    """X25519 ECDH + HKDF-SHA256 → 32-byte symmetric key.
+
+    `context` (typically b"<from_node>|<to_peer>") is bound into the HKDF
+    info parameter so the same key pair never yields the same derived key
+    in both directions or across different peer pairs.
+    """
+    private_key = x25519.X25519PrivateKey.from_private_bytes(
+        _b64d(our_x25519_private))
+    public_key = x25519.X25519PublicKey.from_public_bytes(
+        _b64d(their_x25519_public))
+    shared_secret = private_key.exchange(public_key)
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                info=context).derive(shared_secret)
+
+
+def encrypt_envelope_v2(payload: dict, our_x25519_private: str,
+                         recipient_x25519_public: str, *,
+                         from_node: str, to_peer: str) -> dict:
+    """Recipient-specific AEAD encryption (G03 core fix).
+
+    Only someone holding the private half of `recipient_x25519_public` can
+    derive the symmetric key used here — unlike the legacy v1 path where
+    any registered peer holds the same shared Fernet key.
+    """
+    context = f"{from_node}|{to_peer}".encode("utf-8")
+    symmetric_key = derive_shared_key(
+        our_x25519_private, recipient_x25519_public, context)
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    nonce = os.urandom(12)
+    try:
+        ciphertext = AESGCM(symmetric_key).encrypt(nonce, raw, None)
+    except (ValueError, TypeError) as exc:
+        raise FederationError(f"envelope v2 encryption failed: {exc}") from exc
+    our_public_bytes = x25519.X25519PrivateKey.from_private_bytes(
+        _b64d(our_x25519_private)
+    ).public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return {
+        "envelope_version": 2,
+        "nonce": _b64(nonce),
+        "ciphertext": _b64(ciphertext),
+        "sender_x25519_public_key": _b64(our_public_bytes),
+    }
+
+
+def decrypt_envelope_v2(envelope: dict, our_x25519_private: str, *,
+                         from_node: str, to_peer: str) -> dict:
+    """Decrypt a v2 envelope (Fail-Closed).
+
+    Recomputes the ECDH+HKDF key from envelope['sender_x25519_public_key']
+    and our own private key. Wrong recipient, tampering, or a mismatched
+    context all surface as an AEAD tag failure here — never a partial or
+    garbled plaintext.
+    """
+    if not isinstance(envelope, dict):
+        raise FederationError("v2 envelope must be an object")
+    try:
+        sender_public = str(envelope["sender_x25519_public_key"])
+        nonce = _b64d(str(envelope["nonce"]))
+        ciphertext = _b64d(str(envelope["ciphertext"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FederationError(f"malformed v2 envelope: {exc}") from exc
+    context = f"{from_node}|{to_peer}".encode("utf-8")
+    symmetric_key = derive_shared_key(our_x25519_private, sender_public, context)
+    try:
+        raw = AESGCM(symmetric_key).decrypt(nonce, ciphertext, None)
+    except InvalidTag as exc:
+        raise FederationError("envelope v2 authentication failed") from exc
+    except (ValueError, TypeError) as exc:
+        raise FederationError(f"envelope v2 decryption failed: {exc}") from exc
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise FederationError("envelope v2 payload is not valid JSON") from exc
 
 
 # P0-L（#5）：单 envelope 事件数上限——协议级载荷纪律。
@@ -153,6 +295,11 @@ class FederationService:
     def public_key(self) -> str:
         return self._key
 
+    @property
+    def identity_keys(self) -> IdentityKeypair:
+        """This node's v2 identity key pair (generated/persisted lazily)."""
+        return self._identity_keys
+
     @staticmethod
     def generate_key() -> str:
         return generate_key()
@@ -178,6 +325,48 @@ class FederationService:
                 (node_id, public_key.strip(), fingerprint, now),
             )
         return {"node_id": node_id, "fingerprint": fingerprint}
+
+    def register_peer_v2(self, node_id: str, ed25519_public_key: str,
+                          x25519_public_key: str) -> dict:
+        """v2 trust handshake: register a peer's real public keys.
+
+        Unlike `register_peer` (which registers a *shared secret* under the
+        name "public_key" — the actual G03 vulnerability), this registers
+        two real asymmetric public keys that reveal nothing about how to
+        decrypt traffic meant for this peer. Idempotent; sets
+        protocol_version=2.
+        """
+        if not node_id or not node_id.strip():
+            raise FederationError("node_id is required")
+        if not ed25519_public_key or not ed25519_public_key.strip():
+            raise FederationError("ed25519_public_key is required")
+        if not x25519_public_key or not x25519_public_key.strip():
+            raise FederationError("x25519_public_key is required")
+        node_id = node_id.strip()
+        ed25519_public_key = ed25519_public_key.strip()
+        x25519_public_key = x25519_public_key.strip()
+        # Legacy `public_key` column is NOT NULL and kept for v1 compat;
+        # for a v2-only peer there is no shared secret to put there, so we
+        # mirror x25519_public_key into it (never read on the v2 decrypt
+        # path) rather than relaxing the NOT NULL constraint.
+        fingerprint = self.key_fingerprint(x25519_public_key)
+        now = utc_now()
+        with self.store.transaction() as connection:
+            self._ensure_tables(connection)
+            connection.execute(
+                """INSERT INTO federation_peers(
+                       node_id, public_key, fingerprint, registered_at,
+                       ed25519_public_key, x25519_public_key, protocol_version
+                   ) VALUES(?,?,?,?,?,?,2)
+                   ON CONFLICT(node_id) DO UPDATE SET
+                       ed25519_public_key=excluded.ed25519_public_key,
+                       x25519_public_key=excluded.x25519_public_key,
+                       fingerprint=excluded.fingerprint,
+                       protocol_version=2""",
+                (node_id, x25519_public_key, fingerprint, now,
+                 ed25519_public_key, x25519_public_key),
+            )
+        return {"node_id": node_id, "fingerprint": fingerprint, "protocol_version": 2}
 
     def list_peers(self) -> list[dict]:
         with closing(self.store.connect()) as connection:
@@ -428,10 +617,12 @@ class FederationService:
 
         1.1.0 grants：强制模式下只发对 to_peer 存在 outbound read grant
         覆盖的 key（发送端独立决定权，与 ingest 端 inbound sync 对称）。
-        注：export 不校验 to_peer 是否注册——信封以**发送者自己的 key** 加密
-        （对称 Fernet），注册校验本就发生在 ingest（未注册 sender / 收件人
-        非本节点均 fail-closed），在这里预检只会抢在接收端拒收之前拦下
-        「构造攻击信封」的正当测试路径，且无额外安全收益。
+        G03 v2：若 to_peer 已以 register_peer_v2 登记真实 X25519 公钥，
+        改用按收件人 ECDH 加密（encrypt_envelope_v2）；否则回退旧版对称
+        Fernet（encrypt_envelope，发送者自己的 key）保持 v1 兼容。
+        注：export 仍不要求 to_peer 必须已注册——未注册时退化为 v1，
+        真正的信任校验发生在 ingest（未注册 sender / 收件人非本节点均
+        fail-closed）。
         """
         if not to_peer or not to_peer.strip():
             raise FederationError("to_peer is required")
@@ -448,6 +639,11 @@ class FederationService:
                 ORDER BY seq""",
                 (since,),
             ).fetchall()
+            peer_row = connection.execute(
+                """SELECT x25519_public_key, protocol_version
+                FROM federation_peers WHERE node_id=?""",
+                (to_peer,),
+            ).fetchone()
         moment = utc_now()
         events = []
         for row in rows:
@@ -468,10 +664,26 @@ class FederationService:
             "since": since,
             "events": events,
         }
-        # Envelope is encrypted with the SENDER's key; the receiving peer
-        # must have registered the sender (it holds the same key), which is
-        # the trust handshake — unknown senders cannot even be decrypted.
-        ciphertext = encrypt_envelope(payload, self._key)
+        use_v2 = bool(
+            peer_row is not None
+            and peer_row["protocol_version"] == 2
+            and peer_row["x25519_public_key"]
+        )
+        if use_v2:
+            # G03 核心修复：按收件人 ECDH 加密，只有持有 to_peer 私钥的
+            # 一方才能解出——不再是任何持有旧对称 key 的人都能读。
+            v2_envelope = encrypt_envelope_v2(
+                payload, self.identity_keys.x25519_private_key,
+                str(peer_row["x25519_public_key"]),
+                from_node=self.node_id, to_peer=to_peer)
+            ciphertext = json.dumps(v2_envelope, sort_keys=True)
+            envelope_version = 2
+        else:
+            # v1 兼容：Envelope 以 SENDER 自己的 key 加密；接收方必须已
+            # 注册发送者（持有同一把 key），这是旧版信任握手——未注册
+            # 发送者连解密都做不到。
+            ciphertext = encrypt_envelope(payload, self._key)
+            envelope_version = 1
         return {
             "from_node": self.node_id,
             "to_peer": to_peer,
@@ -482,6 +694,7 @@ class FederationService:
             # 让「我到底同步了什么」不用解密密文就能审计。
             "exported_keys": [e["key"] for e in events],
             "ciphertext": ciphertext,
+            "envelope_version": envelope_version,
         }
 
     def ingest_envelope(self, envelope: dict) -> dict:
@@ -504,17 +717,49 @@ class FederationService:
         if to_peer != self.node_id:
             raise FederationError(
                 f"envelope addressed to {to_peer!r}, not this node ({self.node_id!r})")
+        envelope_version = envelope.get("envelope_version", 1)
         with closing(self.store.connect()) as connection:
             self._ensure_tables(connection)
             row = connection.execute(
-                "SELECT public_key FROM federation_peers WHERE node_id=?",
+                """SELECT public_key, x25519_public_key, protocol_version
+                FROM federation_peers WHERE node_id=?""",
                 (from_node,),
             ).fetchone()
         if row is None:
             raise FederationError(
                 f"sender {from_node} is not a registered peer — refusing"
             )
-        payload = decrypt_envelope(ciphertext, row["public_key"])
+        if envelope_version == 2:
+            # G03 核心修复路径：发送者须已以 register_peer_v2 登记真实
+            # X25519 公钥，且信封内嵌公钥必须与登记值一致——否则是换一把
+            # 自己的 key 冒充 from_node 的伪造攻击。
+            if row["protocol_version"] != 2 or not row["x25519_public_key"]:
+                raise FederationError(
+                    f"sender {from_node} is not registered for v2 envelopes")
+            try:
+                v2_envelope = json.loads(ciphertext)
+            except (TypeError, ValueError) as exc:
+                raise FederationError(f"malformed v2 envelope json: {exc}") from exc
+            sender_public_in_envelope = str(
+                v2_envelope.get("sender_x25519_public_key") or "")
+            if sender_public_in_envelope != str(row["x25519_public_key"]):
+                raise FederationError(
+                    f"envelope sender_x25519_public_key does not match"
+                    f" registered key for {from_node!r} — refusing"
+                )
+            payload = decrypt_envelope_v2(
+                v2_envelope, self.identity_keys.x25519_private_key,
+                from_node=from_node, to_peer=self.node_id)
+        else:
+            # G03 兼容期补偿控制：v1（旧对称 Fernet）是所有尚未完成 v2
+            # 握手的 peer 的默认路径，暴露面未设收口期限——在此留一条
+            # 可观测降级事件，至少让运维/监控能统计 v1 流量的实际暴露。
+            logger.warning(
+                "federation ingest using legacy v1 protocol from_node=%s"
+                " to_peer=%s at=%s",
+                from_node, self.node_id, utc_now(),
+            )
+            payload = decrypt_envelope(ciphertext, row["public_key"])
         if not isinstance(payload, dict):
             raise FederationError("envelope payload must be an object")
         if payload.get("from_node") != from_node:
@@ -603,18 +848,109 @@ class FederationService:
                 key TEXT NOT NULL,
                 created_at TEXT NOT NULL
             ) STRICT""")
+        # G03 v2：自愈式加列，不走版本化迁移链（沿用 store.py
+        # _add_missing_heat_columns 的 PRAGMA 探测模式）。旧 `key`/
+        # `public_key` 列不删——兼容窗口内 v1 协议仍要用它们。
+        self._add_missing_columns(
+            connection, "federation_local_key",
+            (
+                ("ed25519_private_key", "TEXT"),
+                ("ed25519_public_key", "TEXT"),
+                ("x25519_private_key", "TEXT"),
+                ("x25519_public_key", "TEXT"),
+            ),
+        )
+        self._add_missing_columns(
+            connection, "federation_peers",
+            (
+                ("ed25519_public_key", "TEXT"),
+                ("x25519_public_key", "TEXT"),
+                ("protocol_version", "INTEGER NOT NULL DEFAULT 1"),
+            ),
+        )
+
+    @staticmethod
+    def _add_missing_columns(
+        connection: sqlite3.Connection, table: str,
+        columns: tuple,
+    ) -> bool:
+        """PRAGMA-probe `table` and ALTER TABLE ADD COLUMN for any of
+        `columns` not already present. Additive-only, no data touched.
+
+        Forward-only: this self-healing ALTER only ever adds columns for a
+        newer binary running against an older table file. There is no
+        downgrade path — rolling the binary back to a version that predates
+        these columns is untested and unsupported; old code simply ignores
+        the extra columns, but nothing removes them again.
+
+        The probe-then-ALTER sequence is not atomic: two callers racing to
+        add the same column can both see it missing via PRAGMA and both
+        issue ALTER TABLE ADD COLUMN, and SQLite raises
+        "duplicate column name" for whichever one loses the race. That
+        specific failure is swallowed below — the column ends up present
+        either way, which is the desired end state. Any other
+        OperationalError (e.g. a locked database) still propagates.
+        """
+        existing = {
+            row[1] for row in connection.execute(f"PRAGMA table_info({table})")
+        }
+        added = False
+        for name, decl in columns:
+            if name not in existing:
+                try:
+                    connection.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+                    added = True
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column name" not in str(exc).lower():
+                        raise
+                    # Lost the race to a concurrent caller that already
+                    # added this column — end state is what was wanted.
+        return added
 
     def _load_or_create_key(self, connection) -> str:
         row = connection.execute(
-            "SELECT key FROM federation_local_key WHERE singleton=1"
+            "SELECT key, ed25519_private_key, ed25519_public_key,"
+            " x25519_private_key, x25519_public_key"
+            " FROM federation_local_key WHERE singleton=1"
         ).fetchone()
         if row is not None:
-            return str(row["key"])
+            key = str(row["key"])
+            if row["ed25519_private_key"] and row["x25519_private_key"]:
+                self._identity_keys = IdentityKeypair(
+                    ed25519_private_key=str(row["ed25519_private_key"]),
+                    ed25519_public_key=str(row["ed25519_public_key"]),
+                    x25519_private_key=str(row["x25519_private_key"]),
+                    x25519_public_key=str(row["x25519_public_key"]),
+                )
+            else:
+                # Existing v1-only row (predates G03) — backfill identity
+                # keys in place without touching the legacy `key` column.
+                self._identity_keys = generate_identity_keypair()
+                connection.execute(
+                    "UPDATE federation_local_key SET"
+                    " ed25519_private_key=?, ed25519_public_key=?,"
+                    " x25519_private_key=?, x25519_public_key=?"
+                    " WHERE singleton=1",
+                    (self._identity_keys.ed25519_private_key,
+                     self._identity_keys.ed25519_public_key,
+                     self._identity_keys.x25519_private_key,
+                     self._identity_keys.x25519_public_key),
+                )
+            return key
         key = generate_key()
+        self._identity_keys = generate_identity_keypair()
         from ..store import utc_now
         connection.execute(
-            "INSERT INTO federation_local_key(singleton, node_id, key, created_at)"
-            " VALUES(1,?,?,?)",
-            (self.node_id, key, utc_now()),
+            "INSERT INTO federation_local_key("
+            " singleton, node_id, key, created_at,"
+            " ed25519_private_key, ed25519_public_key,"
+            " x25519_private_key, x25519_public_key)"
+            " VALUES(1,?,?,?,?,?,?,?)",
+            (self.node_id, key, utc_now(),
+             self._identity_keys.ed25519_private_key,
+             self._identity_keys.ed25519_public_key,
+             self._identity_keys.x25519_private_key,
+             self._identity_keys.x25519_public_key),
         )
         return key
