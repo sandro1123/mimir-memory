@@ -1,0 +1,80 @@
+{
+  "schema": "h08-replay/v1",
+  "description": "Synthetic, non-production replay trajectories for H08 idempotency and governance tests.",
+  "trajectories": [
+    {
+      "trajectory_id": "normal_two_turn",
+      "session_id": "h08-sess-normal",
+      "owner_principal": "mentor",
+      "connector_type": "external_agent",
+      "connector_id": "session-end",
+      "memory_mode": "observe",
+      "retention_class": "short",
+      "idempotency_key": "h08-replay:normal_two_turn:001",
+      "messages": [
+        {
+          "role": "user",
+          "content": "请记住合成测试偏好：偏好深色主题终端。"
+        },
+        {
+          "role": "assistant",
+          "content": "已收到，这条内容只进入待审核候选。"
+        }
+      ],
+      "expected": {
+        "repeat_count": 3,
+        "expected_sources_after_replays": 1,
+        "expected_candidates_after_replays": 1,
+        "expected_facts_after_replays": 0
+      }
+    },
+    {
+      "trajectory_id": "contains_redacted_secret",
+      "session_id": "h08-sess-dlp",
+      "owner_principal": "mentor",
+      "connector_type": "external_agent",
+      "connector_id": "session-end",
+      "memory_mode": "observe",
+      "retention_class": "short",
+      "idempotency_key": "h08-replay:contains_redacted_secret:001",
+      "messages": [
+        {
+          "role": "user",
+          "content": "测试 DLP 脱敏占位值 sk-test-not-a-real-secret-0000000001 不应原文落库。"
+        }
+      ],
+      "expected": {
+        "repeat_count": 2,
+        "expected_sources_after_replays": 1,
+        "expected_candidates_after_replays": 1,
+        "expected_facts_after_replays": 0
+      }
+    },
+    {
+      "trajectory_id": "duplicate_and_out_of_order_events",
+      "session_id": "h08-sess-ooo",
+      "owner_principal": "mentor",
+      "connector_type": "external_agent",
+      "connector_id": "session-end",
+      "memory_mode": "observe",
+      "retention_class": "short",
+      "idempotency_key": "h08-replay:duplicate_and_out_of_order_events:001",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": "这是第二轮回复，故意放在前面模拟乱序。"
+        },
+        {
+          "role": "user",
+          "content": "这是第一轮用户消息，和另一条轨迹内容不同。"
+        }
+      ],
+      "expected": {
+        "repeat_count": 3,
+        "expected_sources_after_replays": 1,
+        "expected_candidates_after_replays": 1,
+        "expected_facts_after_replays": 0
+      }
+    }
+  ]
+}
