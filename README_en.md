@@ -1,7 +1,7 @@
-# Mímir — The Local-First Unified Brain for All Your AI Agents & Obsidian
+# Mímir — Event-Sourced, Governed Memory for Multi-Agent Systems
 
-> **One shared memory across multiple agents; one durable knowledge base projected to local Obsidian.**  
-> Combining event sourcing, entity graphs, autonomous sensing, and tamper-evident audit chains. Let AI agents collaborate without amnesia, and let personal knowledge continually self-heal.
+> **Local-first, event-sourced, governed long-term memory for AI agents.**  
+> One shared memory across multiple agents: candidate review before canonical facts, an immutable audit ledger, ACL isolation, MCP support, and publication of reviewed knowledge to local Obsidian cards. (Multi-user bi-temporal unified architecture is the 2.0 direction — see the [roadmap](docs/ROADMAP.md).)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Schema Version](https://img.shields.io/badge/schema-21-blue.svg)](#)
@@ -20,18 +20,18 @@ Mímir is designed the other way around — **every memory is reviewed, audited,
 
 | Core Feature | Description |
 |---|---|
-| **Dual-Pool & Bridge Architecture (2.0)** | Subjective conversational context (Memory Pool) physically decoupled from objective technical entities (Knowledge Pool), linked via fact-entity bridge for multi-hop recall. |
+| **Layered Assembly & Entity Graph** | Layered sources, candidate/canonical facts, and entity relations with FTS/CoreMemory/Graph/Vector lanes and an anchor lane for iron rules. (Physical Dual-Pool separation is a 2.0 goal, not yet delivered.) |
 | **Governance Pipeline & Physical Gates** | New memories enter a candidate queue with Tier-0/1/2 dedup; `block_strong` physically prevents duplicate writes; includes 72h aging alerts. |
 | **Event-Sourced & Tamper-Evident** | The event ledger `memory_events` and `fact_versions` are protected by DB triggers that forbid UPDATE/DELETE; version rows carry a `previous_version_hash` chain; auditable from day one. |
-| **Fine-Grained ACL & Federation** | Cross-agent sharing across technical domains while strictly isolating private facts; cross-node Fernet encrypted federation sync. |
+| **Fine-Grained ACL & Federation (v2)** | Cross-agent technical-domain sharing with strict private/tenant isolation; cross-node federation defaults to recipient-specific ECDH (v2) encryption with legacy v1 disabled by default. |
 | **Honest Telemetry & Budget Honesty** | Queries carry `recall_verdict ∈ {found, not_found, degraded}`; Token overages explicitly enumerate dropped items (no fake stubs). |
 | **Obsidian Vault Bridge (1.7.0)** | Facts that pass a four-gate admission check can be published as machine-owned cards (Markdown + YAML frontmatter) with a Git snapshot before and after each write; only a dedicated card folder is written, human-authored text is never touched. |
 
-> **Current Code Version: `1.11.0 — Shield`** (release preparation, tag not yet created; latest published tag `v1.10.1` on 2026-12-18, which production runs)
+> **Current Production Release: `1.11.0 — Shield`** (released as tag `v1.11.0` on 2026-12-28; production runs `1.11.0` / Schema 21)
 >
 > This release focuses on security hardening: recipient-specific federation encryption (v2 ECDH) with v1 export disabled by default, write-path injection boundary tests, static MCP tool description rules, replay/adapter/fault-injection suites, and an automated post-release golden check script. Schema stays 21 with no migration; legacy v1 ingest remains in a transitional compatibility window with warnings. The code version does not establish that production has been upgraded.
 >
-> Full 2.0 design specification: [`docs/superpowers/specs/2026-10-26-mimir-2.0-unified-brain-design.md`](docs/superpowers/specs/2026-10-26-mimir-2.0-unified-brain-design.md).
+> **Current release roadmap**: [`docs/ROADMAP.md`](docs/ROADMAP.md) — gates G1–G4 are scheduled across 1.11–1.19 (earlier scope documents are superseded).
 
 ---
 
@@ -81,9 +81,9 @@ Mímir dynamically enrolls the agent and returns active iron rules (L0), user pr
 
 ---
 
-## Architecture: Dual-Pool & Bridge (Mímir 2.0)
+## Architecture Today & the 2.0 Direction
 
-Mímir 2.0 decouples machine-facing context from human-readable knowledge while joining them via multi-hop graph bridges:
+Today's architecture is a single event-sourced ledger with a candidate-to-canonical review pipeline and FTS / CoreMemory / Graph / Vector projections. The diagram below shows the **2.0 target ("Dual-Pool & Bridge")**, where subjective conversational context and structured objective knowledge are physically separated — a future goal, not the current runtime topology:
 
 ```
                   ┌─────────────────────────────────────────────────────────┐
@@ -174,8 +174,13 @@ Mímir follows three strict benchmarking rules: **methodology travels with metri
 | **v1.4.1** | Extraction Fix | Bidirectional conversation context, assistant reply ingestion | ✅ Released |
 | **v1.5.0** | Federation & Sharing | Silo elimination, mentor retirement, zero-config onboarding | ✅ Released |
 | **v1.6.0** | Perception & Crystallization | Entity knowledge base, declarative probe & source registry, double-layer brief crystallization | ✅ Released |
-| **v1.7.0** | Vault Bridge | Publication allowlist, four admission gates, machine cards, self-ingest guard, Git snapshots, transaction lock-retry | ✅ Released · **In Production** |
-| **v2.0.0** | The Unified Brain | One-command CLI/Docker distribution, Command Center Dashboard | 🎯 Target (Milestone #6) |
+| **v1.7.0** | Vault Bridge | Publication allowlist, four admission gates, machine cards, self-ingest guard, Git snapshots | ✅ Released |
+| **v1.8.0** | Auto-Capture & Heat | Session hooks, adapter/source registries, heat signals | ✅ Released |
+| **v1.9.0 – v1.9.6** | Identity & ACL Hardening | Per-agent tokens, review authz fixes, source-purge, capture alerts, tenant isolation wall, read-side ACL | ✅ Released |
+| **v1.10.0 – v1.10.1** | Nondisclosure & Release Hygiene | `MIMIR_HOME` standalone installs, pending recall opt-in, CDC oversize skip ledger, dashboard runs release code, 404 timing reduction | ✅ Released |
+| **v1.11.0** | Shield | Federation v2 recipient ECDH + default v2 fail-closed, write-path injection boundary, static MCP descriptions, replay/fault suites, post-release golden check | ✅ Released · **In Production** (Schema 21) |
+| **v1.12.0** | Lineage & Write Decisions (planned) | G2 single supersession lineage, conflict supersession chains, shadow-mode write decisions (ADD/UPDATE/DELETE/NOOP) | 📋 Planned |
+| **v2.0.0** | Multi-User Architecture | Multi-user/OAuth and Postgres migration; bi-temporal (G1, 1.13.0), lineage (G2, 1.12.0), security (G3, 1.19.0), distributability (G4, 1.18.0) verified in prior releases | 🎯 Direction (per `docs/ROADMAP.md`) |
 
 ---
 

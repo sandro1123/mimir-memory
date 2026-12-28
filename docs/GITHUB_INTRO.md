@@ -135,3 +135,30 @@ description = "Mímir — event-sourced, governed, federated memory for multi-ag
 | 「生产运行 1.6.0」 | 1.7.0 合并部署后即为当前生产 | README 当前生产版本已升 1.7.0（部署完成后此行才为真——部署核对单见 docs/plans） |
 
 About / Topics / Website 三面按第 2–4 节执行，其余清单仍有效。第 5.5 节 SECURITY.md 缺口未在本轮处理，留待后续 PR。
+
+
+---
+
+## 9. 现行复核与执行（2026-12-28 · v1.11.0 发布后）
+
+针对 1.7–1.11 的发展，对线上 GitHub About / Topics 与 README 首屏做了全面复核并修正（纠正早期“Unified Brain / 双池一桥已交付”的夸大描述，落实第 1 条“只说可证伪的话”原则）：
+
+### 9.1 About 描述（双语）
+
+```
+Event-sourced, governed long-term memory for AI agents — candidate review, immutable audit ledger, ACL & tenant isolation, MCP server, recipient-encrypted federation, Obsidian bridge. Local-first. Python + SQLite. MIT.
+```
+
+### 9.2 Topics（20 个以内）
+
+```
+ai-agents, agent-memory, long-term-memory, event-sourcing, event-sourced-memory,
+multi-agent, mcp, mcp-server, local-first, sqlite, knowledge-graph,
+federation, governance, auditable, rag, obsidian, claude-code, hermes-agent, codex, python
+```
+
+### 9.3 Website 与 README 口径
+
+- Website 保持 `https://github.com/sandro1123/mimir-memory/releases`。
+- README 首屏定位统一为“多 Agent 共享的事件溯源、带审核治理的长久记忆库”；“统一智能中枢 / Unified Brain”与“双池物理分池”明确标为 2.0 演进目标，不列在现货特性中。
+- 当前版本标注跟随 `pyproject.toml`（1.11.0，已发布 tag，生产运行 1.11.0）；2.0 范围唯一指向 `docs/ROADMAP.md`（旧 2026-11-16 scope 文档已作废）。

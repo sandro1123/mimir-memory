@@ -1,8 +1,8 @@
-# Mímir — 面向多智能体与人类的统一智能中枢与长久知识库
+# Mímir — 面向多智能体的事件溯源治理记忆与长久知识库
 
-> **The Local-First Unified Brain for All Your AI Agents & Obsidian.**  
-> 一份共享记忆，贯通多个智能体；一个长久知识库，无缝映射至本地 Obsidian。  
-> 融合事件溯源、实体图谱、自主外部感知与不可篡改审计，让 AI 协作不再失忆，让个人知识持续自愈。
+> **Local-first, event-sourced, governed memory for your AI agents.**  
+> 一份共享记忆，贯通多个智能体；一套候选审批与不可篡改账本，让 AI 记得住、查得准、改不赖账。  
+> 支持 MCP、会话钩子与 ACL 权限隔离，并可将审核后的知识发布为本地 Obsidian 机器卡片。（统一双时态多用户架构为 2.0 演进目标，见[路线图](docs/ROADMAP.md)。）
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Schema Version](https://img.shields.io/badge/schema-21-blue.svg)](#)
@@ -21,22 +21,20 @@ Mímir 从第一天起就是反着设计的——**每一条记忆都要过审�
 
 | 硬核特性 | 说明 |
 |---|---|
-| **双池一桥架构 (1.6.0 起)** | 主观会话偏好（Memory 池）与客观技术实体（Knowledge 池）物理分离，通过事实-实体桥精准多跳召回 |
+| **分层记忆装配与实体图谱** | 会话来源（Sources）、候选事实与正式事实、实体关系图谱分层组织；L0 铁律锚定通道保证核心规则不被相似度挤掉（“双池一桥”物理分池为 2.0 目标） |
 | **治理管线与物理闸** | 新记忆先进候选队列，带 Tier-0/1/2 三档判重；`block_strong` 物理拦截完全重复；带 72h 待审老化告警 |
 | **事件溯源与防篡改** | 事件账本 `memory_events` 与版本表 `fact_versions` 由数据库触发器禁止 UPDATE/DELETE，版本行带 `previous_version_hash` 哈希链，从写入起可审计 |
-| **细粒度 ACL 与联邦** | 跨 Agent 共享阅读（技术域打破孤岛、私密域物理防穿透）；支持多节点 Fernet 加密联邦同步 |
+| **细粒度 ACL 与联邦 (v2 加密)** | 跨 Agent 共享阅读（技术域共享、私密域物理隔离、外部隔离租户双向墙）；多节点联邦默认采用按收件人 ECDH 加密的 v2 协议（拒绝静默降级 v1） |
 | **诚实遥测与预算控制** | 查询带 `recall_verdict ∈ {found, not_found, degraded}`；超 Token 显式暴露丢弃项，严禁虚假成功 stub |
 | **会话钩子与热度 (1.8.0)** | SessionStart/SessionEnd 钩子自动捕获会话为 STM 候选（治理评审后才入库）、adapter/source 注册表声明式接入、search_feedback 热度信号参与召回排序 |
 | **Obsidian 知识库桥 (1.7.0)** | 经四道准入闸的实体事实可发布为库内「机器卡片」（Markdown + YAML Frontmatter），写前写后各一次 Git 快照；只写专属卡片目录，绝不改人类手写文字 |
 
-> **当前代码版本：`1.11.0 — Shield（安全护盾）`**（发布准备中，tag 待打；已发布 tag 为 `v1.10.1`，2026-12-18，生产运行 1.10.1）
+> **当前生产版本：`1.11.0 — Shield（安全护盾）`**（已发布 tag `v1.11.0`，2026-12-28；生产运行 `1.11.0` / Schema 21）
 >
 > 本版本聚焦安全加固：联邦收件人密钥隔离（v2 ECDH 加密并默认拒绝静默 v1 导出）、写入路径投毒防护边界测试、MCP 工具描述静态化守则、回放/适配器/故障注入测试集，以及发布后金标自动复查脚本。Schema 保持 21 无迁移；联邦 v1 入站过渡兼容仍保留并记告警，版本号不代表生产已升级。
 >
 > 1.9.5 要点：Jarvis 设为隔离租户：技术域共享、团队共享和 role 授权都不再跨越它与机群之间的边界（双向）。Hermes 插件按 profile 取身份，去掉 mentor / admin 兜底，缺身份或 token 直接拒绝。查询审计的命中数修正为实际返回条数。  
-> **2.0 的范围与验收判据**：[`docs/superpowers/specs/2026-11-16-mimir-2.0-scope-and-acceptance.md`](docs/superpowers/specs/2026-11-16-mimir-2.0-scope-and-acceptance.md)；
-> **执行计划**：[`docs/superpowers/plans/2026-11-16-mimir-1.8-to-2.0-execution-plan.md`](docs/superpowers/plans/2026-11-16-mimir-1.8-to-2.0-execution-plan.md)。
-> `2026-10-26` 的设计稿仅保留架构叙事，其里程碑与「`ObsidianProjector` / 52 张表」表述已作废。
+> **现行版本路线图**：[`docs/ROADMAP.md`](docs/ROADMAP.md)（G1 双时态、G2 谱系归一、G3 安全门、G4 可分发性已拆入 1.11–1.19 各版验收；2026-11-16 旧 scope 文档已作废保留追溯）。
 
 ---
 
@@ -55,7 +53,7 @@ cd mimir-memory
 服务默认在 `http://127.0.0.1:8456` 启动。访问健康检查确认状态：
 ```bash
 curl http://127.0.0.1:8456/health
-# 返回: {"status":"ok","service":"mimir-api","version":"1.8.0","schema_version":21}
+# 返回: {"status":"ok","service":"mimir-api","version":"1.11.0","schema_version":21}
 ```
 
 ### 2. 挂载到你的 AI 智能体
@@ -86,9 +84,11 @@ Mímir 自动收录该 Agent，并下发当前系统的底线铁律（L0）、�
 
 ---
 
-## 核心架构：双池一桥 (Dual-Pool & Bridge Architecture)
+## 核心架构与演进方向：事件溯源底座与“双池一桥”愿景 (2.0 目标)
 
-Mímir 2.0 将“面向机器的上下文记忆”与“面向人类的结构化知识”在物理上清晰解耦，通过事实-实体桥实现统一多跳检索：
+**当前已实现的核心形态**是单一事件溯源账本 + 候选/正式事实 + 实体图谱与 FTS/向量多通道装配：原始对话经采集进入 `conversation_sources` / `conversation_messages` 与 `candidate_facts`（审核后进入 `facts`），`memory_events` 账本不可篡改；FTS、CoreMemory、Graph、Vector 四个投影器协同召回。
+
+下图为 **Mímir 2.0 规划中的“双池一桥”目标架构**（将主观会话上下文与结构化客观知识进一步解耦为独立池体，并非当前已交付形态）：
 
 ```
                   ┌─────────────────────────────────────────────────────────┐
@@ -158,13 +158,13 @@ Mímir 2.0 将“面向机器的上下文记忆”与“面向人类的结构化
 
 | 维度 | 能力特性 | 状态 |
 |---|---|---|
-| **核心架构** | 双池一桥架构 (Memory 池 vs Knowledge 池物理解耦) | 🎯 2.0 规格就绪 |
+| **核心架构** | 双池物理分池与事实-实体桥 (Memory Pool vs Knowledge Pool) | 🎯 2.0 演进目标（未交付） |
 | | 事件溯源 (47 张表；`memory_events`/`fact_versions` 触发器禁改禁删) | ✅ 生产实证 |
 | | 密码学防篡改哈希链 (`previous_version_hash`) | ✅ 生产实证 |
 | **多 Agent 联邦** | 跨 Agent 共享阅读 (技术域打破 84% 孤岛，私有域物理防穿透) | ✅ 生产实证 (1.5.0) |
 | | Principal 别名继承梯 (平滑退役 mentor，Heimdallr-EX 无感接管) | ✅ 生产实证 (1.5.0) |
 | | 动态 Agent 零配置自举 (`X-Mimir-Agent` + `/v15/bootstrap`) | ✅ 生产实证 (1.5.0) |
-| | 跨节点 CRDT 联邦 (Lamport 时钟 + Fernet 加密信封) | ✅ 生产实证 |
+| | 跨节点 CRDT 联邦 (Lamport 时钟；默认 v2 ECDH 收件人加密) | ✅ 生产实证 |
 | **治理与防腐** | 三档判重模型 (Tier-0 精确 / Tier-1 模糊 / Tier-2 审阅) | ✅ 生产实证 |
 | | 物理拦截闸门 (`MIMIR_DEDUP_GATE=block_strong`) | ✅ 生产实证 |
 | | 待审队列治理与 72h 老化告警 (`backlog_aging`) | ✅ 生产实证 |
@@ -223,7 +223,8 @@ MIMIR_EVAL_TOKEN=<token> python scripts/run_benchmarks.py --golden --out report.
 | **v1.10.0** | Visible · 可见 | 待审召回、审核库保护、风险规则收窄、采集心跳与播报、事件哈希及报告指标 | ✅ 已发布 · 已部署 |
 | **v1.9.3** | Connect More · 多源采集 | Mirasim 采集器、pi 扩展、断流告警定时器 + 飞书推送、`source-purge` 按来源清理、联邦原子入库 | ✅ 已发布 |
 | **v1.9.2** | Tighten · 安全收口 | 审核身份取自 token、hook 地址固定、scope/ACL 缺口、Vault 符号链接防逃逸 | ✅ 已发布 |
-| **v2.0.0** | The Unified Brain | 双时态语义（`as_of` 查询）、谱系归一、开源安全门、可分发性 | 🎯 终极目标（四项 gate，见范围裁决） |
+| **v1.12.0** | 规划方向 · 谱系与写入决策 | G2 谱系归一、冲突取代链（A02/A03）、写入四选一影子模式（A04 shadow） | 📋 路线图中 |
+| **v2.0.0** | 架构跃升（统一脑愿景） | 多用户/OAuth 与 Postgres 迁移；双时态（G1，1.13.0）、谱系（G2，1.12.0）、安全（G3，1.19.0）、可分发性（G4，1.18.0）前置拆验 | 🎯 演进目标（判据拆入各版） |
 
 ---
 

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mimir-v8"
 version = "1.11.0"
-description = "Mímir — governed, event-sourced, federated memory for multi-agent systems (candidate→approval pipeline, immutable ledger, ACL/federation, MCP)."
+description = "Mímir — local-first, event-sourced, governed long-term memory for multi-agent systems (candidate review, immutable audit ledger, ACL & tenant isolation, recipient-encrypted federation, MCP server, Obsidian bridge)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
