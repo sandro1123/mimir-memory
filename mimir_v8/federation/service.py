@@ -304,8 +304,23 @@ class FederationService:
     def generate_key() -> str:
         return generate_key()
 
-    def register_peer(self, node_id: str, public_key: str) -> dict:
-        """Trust handshake: register a peer's shared key (idempotent)."""
+    def register_peer(self, node_id: str, public_key: str, *,
+                      allow_legacy_v1: bool = False) -> dict:
+        """Legacy v1 trust handshake: register a peer's shared symmetric key.
+
+        G03 default-v2 fail-closed: refuses by default. Use register_peer_v2
+        with real public keys, or pass allow_legacy_v1=True to explicitly opt
+        into the insecure shared-key protocol (logs a WARNING).
+        """
+        if not allow_legacy_v1:
+            raise FederationError(
+                "legacy v1 shared-key registration is disabled by default (G03); "
+                "use register_peer_v2, or pass allow_legacy_v1=True to explicitly opt in"
+            )
+        logger.warning(
+            "federation legacy v1 peer registration enabled for node_id=%s at=%s",
+            node_id, utc_now(),
+        )
         if not node_id or not node_id.strip():
             raise FederationError("node_id is required")
         if not public_key or not public_key.strip():
@@ -612,17 +627,16 @@ class FederationService:
 
     # ── sync protocol ──────────────────────────────────────────────────
 
-    def export_events(self, *, since: int = 0, to_peer: str) -> dict:
+    def export_events(self, *, since: int = 0, to_peer: str,
+                      allow_legacy_v1: bool = False) -> dict:
         """Serialize the events after cursor `since`, encrypted to one peer.
 
         1.1.0 grants：强制模式下只发对 to_peer 存在 outbound read grant
         覆盖的 key（发送端独立决定权，与 ingest 端 inbound sync 对称）。
-        G03 v2：若 to_peer 已以 register_peer_v2 登记真实 X25519 公钥，
-        改用按收件人 ECDH 加密（encrypt_envelope_v2）；否则回退旧版对称
-        Fernet（encrypt_envelope，发送者自己的 key）保持 v1 兼容。
-        注：export 仍不要求 to_peer 必须已注册——未注册时退化为 v1，
-        真正的信任校验发生在 ingest（未注册 sender / 收件人非本节点均
-        fail-closed）。
+        G03 默认 v2 fail-closed：to_peer 已以 register_peer_v2 登记真实
+        X25519 公钥时使用按收件人 ECDH 加密；否则（未注册或仅 v1 登记）
+        默认抛 FederationError，不再静默回退共享密钥 v1。过渡期旧节点
+        必须显式传 allow_legacy_v1=True 才允许 v1 导出（打 WARNING）。
         """
         if not to_peer or not to_peer.strip():
             raise FederationError("to_peer is required")
@@ -679,9 +693,16 @@ class FederationService:
             ciphertext = json.dumps(v2_envelope, sort_keys=True)
             envelope_version = 2
         else:
-            # v1 兼容：Envelope 以 SENDER 自己的 key 加密；接收方必须已
-            # 注册发送者（持有同一把 key），这是旧版信任握手——未注册
-            # 发送者连解密都做不到。
+            if not allow_legacy_v1:
+                reason = "not registered for v2" if peer_row is not None else "unregistered"
+                raise FederationError(
+                    f"refusing legacy v1 export to {reason} peer {to_peer!r}; "
+                    "register with register_peer_v2, or pass allow_legacy_v1=True explicitly"
+                )
+            logger.warning(
+                "federation legacy v1 export from_node=%s to_peer=%s at=%s",
+                self.node_id, to_peer, utc_now(),
+            )
             ciphertext = encrypt_envelope(payload, self._key)
             envelope_version = 1
         return {

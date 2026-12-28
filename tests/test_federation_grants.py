@@ -36,8 +36,10 @@ class _TwoNodes:
             CanonicalStore(root / "n1.db"), node_id="n100")
         self.n2 = FederationService(
             CanonicalStore(root / "n2.db"), node_id="desktop")
-        self.n1.register_peer("desktop", self.n2.public_key)
-        self.n2.register_peer("n100", self.n1.public_key)
+        ik1 = self.n1.identity_keys
+        ik2 = self.n2.identity_keys
+        self.n1.register_peer_v2("desktop", ik2.ed25519_public_key, ik2.x25519_public_key)
+        self.n2.register_peer_v2("n100", ik1.ed25519_public_key, ik1.x25519_public_key)
 
     def __enter__(self):
         return self
@@ -148,12 +150,12 @@ class TestExportEnforcement(unittest.TestCase):
             env = t.n1.export_events(since=0, to_peer="desktop")
             self.assertEqual(env["count"], 0)
 
-    def test_export_to_unregistered_peer_still_ciphers(self):
-        """export 以发送者自己 key 加密，不预检 to_peer 注册（注册校验归
-        ingest fail-closed）。给未注册名字发信封仍应成功产出密文。"""
+    def test_export_to_unregistered_peer_legacy_opt_in_ciphers(self):
+        """显式 allow_legacy_v1=True 时保留旧行为：给未注册名字产出 v1 密文。
+        默认（不传 flag）拒绝未注册 v1 导出的反向用例见 test_g03_default_v2_fail_closed.py。"""
         with _TwoNodes() as t:
             _publish(t.n1, SKILL_KEY)
-            env = t.n1.export_events(since=0, to_peer="ghost")
+            env = t.n1.export_events(since=0, to_peer="ghost", allow_legacy_v1=True)
             self.assertIn("ciphertext", env)
             self.assertEqual(env["count"], 1)
 

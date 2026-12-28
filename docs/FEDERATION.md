@@ -193,7 +193,7 @@ subscribed to the matching domain.
 ```
 federation_events (追加式账本 · append-only ledger)
   (crdt_key, lamport, node_id) 唯一身份 → 重投递幂等 · re-delivery is a no-op
-  op ∈ {'set','delete'} · value 经 Fernet 信封加密（加密在信封/传输层；账本列本身明文存储——at-rest 加密不适用于本层，节点磁盘防护靠文件系统）
+  op ∈ {'set','delete'} · 账本列本身存明文 value；加密发生在导出信封（v2 ECDH/AES-GCM，默认；传输层；at-rest 加密不适用于本层，节点磁盘防护靠文件系统）
 
 federation_peers (节点注册表 · peer registry)
   node_id → public_key 指纹 · fingerprint
@@ -201,8 +201,8 @@ federation_peers (节点注册表 · peer registry)
 
 - **Lamport LWW** — 冲突以 `(lamport, node_id)` 定序，Last-Writer-Wins；
   无需中心仲裁，账本可回放。
-- **Fernet 信封** — 事件 value 加密后出节点，节点间以密钥指纹互认
-  （`encrypt_envelope` / `ingest_envelope`）。
+- **信封加密（v2 默认 / v1 兼容）** — 传输层对信封整体加密：默认 v2 按收件人 ECDH+AES-GCM，
+  只有收件人私钥可解；旧 v1 为共享 Fernet 对称密钥，默认禁用导出，须显式 `allow_legacy_v1=True`。
 - **无 REST 面** — 这是节点对节点协议（`FederationService` 库接口：
   `append_event` / `export_events` / `ingest_envelope` / `crdt_state`），不暴露
   HTTP；运维侧用 dashboard 联邦页做只读普查。
@@ -210,21 +210,25 @@ federation_peers (节点注册表 · peer registry)
 ## Wire-up · 接线
 
 ```python
-from mimir_v8.federation import FederationService, encrypt_envelope
+from mimir_v8.federation import FederationService
 
-svc = FederationService(store, node_id="node-a")   # 首跑自动建两张表
-svc.register_peer("node-b", peer_public_key)         # 注册对端指纹
+svc = FederationService(store, node_id="node-a")   # 首跑自动建表并加载本节点身份密钥
+# G03 起默认使用 v2 非对称公钥登记（对端以 ed25519/x25519 公钥提供）：
+ik = peer_identity_keys  # 对端 identity_keys 导出的公钥部分
+svc.register_peer_v2("node-b", ik.ed25519_public_key, ik.x25519_public_key)
 
 # 发布 · publish: 追加一条事件进账本（幂等键 = (key, lamport, node_id)，列名 crdt_key）
 event = {
-    # append_event 的真键契约（#5 勘误：旧示例的 crdt_key/event_id 会报错）
-    "key": "shared/skill/k8s-drain",
+    # append_event 的真键契约（#5 勘误：旧示例的 crdt_key/event_id 会报错）；
+    # 账本列存明文业务值，信封加密由 export_events 按收件人完成，不要在 value 里预先塞 Fernet 密文。
+    "key": "shared/runbook/deploy",
     "lamport": next_lamport, "node_id": "node-a", "op": "set",
-    "value": encrypt_envelope(payload, key),
+    "value": "runbook-v1",
 }
 svc.append_event(event)
 
-# 同步 · sync: 导出自某水位以来的事件（给对端），对端回灌 (Lamport LWW)
+# 同步 · sync: 按收件人 ECDH 加密导出（v2）；对端执行 ingest_envelope(bundle)（Lamport LWW）
+# 旧 v1 对称握手必须显式传 allow_legacy_v1=True，默认会被拒绝（fail-closed）。
 bundle = svc.export_events(since=last_seq, to_peer="node-b")
 # 对端执行: svc.ingest_envelope(bundle)  — 重投递 no-op
 

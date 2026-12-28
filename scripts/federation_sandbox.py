@@ -64,8 +64,8 @@ def main(argv: list[str] | None = None) -> int:
             return "key stable across restart (peers never orphaned)"
 
         def s02_peer_registration():
-            a.register_peer("desktop", b.public_key)
-            b.register_peer("n100", a.public_key)
+            a.register_peer_v2("desktop", b.identity_keys.ed25519_public_key, b.identity_keys.x25519_public_key)
+            b.register_peer_v2("n100", a.identity_keys.ed25519_public_key, a.identity_keys.x25519_public_key)
             return f"a sees {len(a.list_peers())} peer, b sees {len(b.list_peers())} peer"
 
         def s03_publish():
