@@ -106,8 +106,8 @@ class EgressQueryTest(unittest.TestCase):
         self.assertLess(len(response["results"]), QUERY["limit"])
 
     def test_kernel_channel_policy_never_overrides_acl(self):
-        for channel, expected in (("local_offline", VISIBLE),
-                                  ("trusted_official", ["redacted", "allowed"]),
+        for channel, expected in (("local_offline", ["allowed"]),
+                                  ("trusted_official", ["allowed"]),
                                   ("unknown", [])):
             with self.subTest(channel=channel):
                 request = QueryRequest(principal_id=READER, use_egress_guard=True,

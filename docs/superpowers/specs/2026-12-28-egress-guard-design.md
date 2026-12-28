@@ -33,9 +33,36 @@
 
 沙箱原型不修改 `hermes-plugin/mimir_memory_provider`。未来 Hermes 自动召回仍可由插件携带已配置的 agent Token 调 `/v8/query`，但服务端必须先校验 Token，并从 Token 对应 principal/owner 的服务端映射得出渠道等级：可信官方模型走 `trusted_official`；第三方中转/免费模型走 `external_thirdparty`。不要让插件自报的 `channel` 升级信任等级；若身份映射缺失或冲突，应按第三方/未知的严格策略处理或拒绝请求。服务端在返回召回结果前过滤，保证 `local_only` 不进入第三方上下文；正式接入需单独补齐 Token 到渠道等级的可信配置和集成测试。
 
+## M2.1 服务端配置与直读接口
+
+`mimir_v8/config.py:load_egress_policy()` 从 `MIMIR_CONFIG_FILE` 指定的 YAML 载入配置。示例：
+
+```yaml
+egress_policy:
+  enforce_unknown: true
+  channels:
+    mentor: external_thirdparty
+    local-worker: local_offline
+```
+
+缺少文件或配置段采用 `channels={}`、`enforce_unknown=false` 的兼容缺省；空文档也视为未配置。根节点非 mapping、`egress_policy` 为 null/非 mapping、字段类型错误、YAML 解析失败或未知渠道均启动失败，不静默降级。配置 `trusted_official` 目前也会启动失败，直到独立脱敏器可用；不允许未脱敏 `redacted_external` 原文直接出站。Thor 不受配置提升，恒按第三方白名单处理。
+
+渠道只依据已验证 Token 的 `identity.principal_id` 解析，query hints 只能降低信任；URL 中的目标 agent 不代表调用方。读取路径先过原 ACL，再执行出站过滤，之后才构造正文、摘要、计数或注入字符串。单条事实拒绝复用原 ACL 403/404，不暴露拦截原因。
+
+| 类别 | 已保护路由 |
+|---|---|
+| 召回与时间线 | `/v8/query`、`/v12/search/trace`、`/v8/query/expand`、`/v9/search-preview`、`/v8/facts/{fact_id}`、`/v8/facts/{fact_id}/timeline`、`/v13/graph/history` |
+| 注入与画像 | `/v8/hooks/session-start`、`/bootstrap`、`/v15/bootstrap`、`/v8/core-memory/{agent_id}/inject`、`/core_memory/{agent_id}/inject`、`/v12/profile`、`/awareness`、`/v13/wake`、`/v13/blackboard/boards/{board_id}/entries` |
+| 候选与派生 | `/v8/learning/candidates`、`/v8/learning/candidates/pending`、`/v8/candidates/pending`、`/v8/learning/candidates/{candidate_id}/pending`、`/v10/opinions`、`/v10/opinions/{fact_id}`、`/v10/observations`、`/v12/conflicts`、`/v12/crystals`、`/v14/skills/candidates`、`/v12/facts/{fact_id}/assets`、`/v9/knowledge/items/{item_id}` |
+| 联邦、投影与状态 | `/v10/federation/{peer_hierarchy:path}`、`/v14/projection`、`/stats`、`/v7/stats` |
+
+候选正文按自身 `proposed_egress_policy` 与 `proposed_sensitivity` 检查；未带独立许可的结晶候选只有在每条来源事实均可见时才返回。CoreMemory 使用当前规范事实的 ACL、版本、内容 hash 和策略校验投影，丢弃失效/陈旧条目。Unified search 在各层 ACL 后过滤，再统计层计数、排序和判定 verdict。
+
+审计分类：`/v10/opinions*` 和 `/v10/observations` 是 owner-scoped 派生观点/观察；`/v12/evolve/report`、`/v8/learning/status`、`/v16/probe/status` 是聚合指标/探针元数据；代码图和知识管理状态属于独立数据域。它们不返回规范事实正文。`/v11/symbolic/*` 是独立短时 symbolic 数据域，本阶段仅保留原 owner 边界；不具备逐事实出站元数据，不能作为外发事实安全边界。
+
 ## 风险、回滚与交付
 
-主要风险是沙箱的客户端 opt-in 不构成生产安全边界；生产启用前必须实现服务端身份映射。回滚可撤销本次本地提交或仅移除 opt-in 接入，默认关闭确保旧路径兼容。交付前运行相关测试及 `python3 -m unittest discover -s sandbox_local -p 'test_*.py'`，检查 `git status`、`git diff --stat`；按用户明确授权只做本地 commit，不 push。
+M1/M2 先后由客户端 opt-in 原型演进到服务端 Token 身份映射与渠道上限；M2.1 将该策略装配到 runtime 并覆盖独立直读路径。仍需注意 `trusted_official` 不具备实际脱敏能力，必须保持未配置。回滚可撤销本地 M2.1 commit；配置缺省保留未映射主体旧行为，Thor 仍按第三方处理。
 
 ## 考虑过的方案
 

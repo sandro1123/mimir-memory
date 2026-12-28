@@ -40,10 +40,12 @@ class EgressPolicy:
         elif not opt_in:
             return None
         elif all(hint is None for hint in hints):
-            # Legacy opt-in without a known destination must not release facts.
+            # Opt-in without a known destination must not release facts.
             return "unknown"
         else:
-            ceiling = "local_offline"
+            # A client hint cannot establish a trusted transport for an
+            # unmapped principal; it can only narrow this server ceiling.
+            ceiling = _THIRD
 
         claims = [hint for hint in hints if hint is not None]
         if any(hint not in _TRUST_ORDER for hint in claims):
