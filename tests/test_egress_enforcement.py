@@ -14,7 +14,7 @@ from mimir_v8.candidates import CandidateService
 from mimir_v8.learning import LearningService
 from mimir_v8.query import QueryKernel, QueryRequest
 from mimir_v8.reflect import ReflectionService
-from mimir_v8.schema import CreateFact
+from mimir_v8.schema import CreateFact, GrantFactAccess
 from mimir_v8.store import CanonicalStore
 
 
@@ -40,10 +40,17 @@ def store(tmp_path, monkeypatch):
 
 
 def seed(store, content, **kwargs):
-    return store.create_fact(CreateFact(
+    fact_id = store.create_fact(CreateFact(
         owner_principal="thor", domain="knowledge", fact_type="iron_rule",
-        content=content, summary=content, human_status="confirmed", **kwargs,
+        content=content, summary=content, visibility="all", human_status="confirmed", **kwargs,
     ), actor_principal="thor")["fact_id"]
+    for principal in ("mentor", "jarvis", "unmapped"):
+        store.grant_fact_access(
+            GrantFactAccess(fact_id=fact_id, subject_type="principal",
+                            subject_id=principal, permission="read", effect="allow"),
+            actor_principal="thor",
+        )
+    return fact_id
 
 
 @pytest.fixture

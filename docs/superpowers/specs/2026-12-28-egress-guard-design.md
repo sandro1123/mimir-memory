@@ -33,17 +33,31 @@
 
 沙箱原型不修改 `hermes-plugin/mimir_memory_provider`。未来 Hermes 自动召回仍可由插件携带已配置的 agent Token 调 `/v8/query`，但服务端必须先校验 Token，并从 Token 对应 principal/owner 的服务端映射得出渠道等级：可信官方模型走 `trusted_official`；第三方中转/免费模型走 `external_thirdparty`。不要让插件自报的 `channel` 升级信任等级；若身份映射缺失或冲突，应按第三方/未知的严格策略处理或拒绝请求。服务端在返回召回结果前过滤，保证 `local_only` 不进入第三方上下文；正式接入需单独补齐 Token 到渠道等级的可信配置和集成测试。
 
-## M2.1 服务端配置与直读接口
+## M2.2：移植到 Mímir 1.11.0 基线
 
-`mimir_v8/config.py:load_egress_policy()` 从 `MIMIR_CONFIG_FILE` 指定的 YAML 载入配置。示例：
+实现基线为 `MIMIR_VERSION=1.11.0`（生产代码快照 `1.11.0-20261228_092103`），不是旧 master。对比 1.8.0 代码时，保留 1.11 的新 ACL 等价化、跨租户隔离、冲突双事实写权限、资产存在性隐藏、候选审核边界、联邦失败降级和 projection 行为；在这些已有检查之后加入 egress。路由签名集合没有新增 GET 路径，但 1.11 的 `/v16/brief/generate` POST 会在写后返回事实正文，现也在返回前过服务端身份与 egress 检查。
+
+M2.2 路由增量审计：
+
+| 路由 | 分类 | 处理 |
+|---|---|---|
+| `/v16/brief/generate` | 写后返回记忆正文 | 先 ACL，再 egress；拒绝仍为 403 |
+| `/v13/blackboard/boards/{board_id}/entries` | 独立共享自由文本 | 非本地渠道返回空列表 |
+| `/v12/search/trace` | 召回正文与检索轨迹 | 把 resolved channel 传入 QueryKernel |
+| `/v11/symbolic/*` | 短时 symbolic 文本 | 保留原 owner ACL；无事实策略元数据，不是外发安全边界 |
+
+`mimir_v8/config.py:load_egress_policy()` 从 `MIMIR_CONFIG_FILE` 指定的 YAML 载入配置。M3 生产配置建议示例：
 
 ```yaml
 egress_policy:
   enforce_unknown: true
   channels:
-    mentor: external_thirdparty
+    thor: external_thirdparty
+    mentor: local_offline
     local-worker: local_offline
 ```
+
+启用 `enforce_unknown: true` 前，先盘点所有实际 Token principal 并显式映射；未映射的非 Thor 身份会按 `external_thirdparty` 处理（不是本地），避免漏配主体意外获得本地通道。`thor` 的映射即使写成 `local_offline` 也不会提升 Thor。`trusted_official` 当前拒绝配置。
 
 缺少文件或配置段采用 `channels={}`、`enforce_unknown=false` 的兼容缺省；空文档也视为未配置。根节点非 mapping、`egress_policy` 为 null/非 mapping、字段类型错误、YAML 解析失败或未知渠道均启动失败，不静默降级。配置 `trusted_official` 目前也会启动失败，直到独立脱敏器可用；不允许未脱敏 `redacted_external` 原文直接出站。Thor 不受配置提升，恒按第三方白名单处理。
 

@@ -171,6 +171,24 @@ def test_cross_model_projection_uses_authenticated_egress_policy(fixture_app):
         assert private not in response.text
 
 
+def test_explicit_local_principal_and_enforced_unknown_policy(fixture_app):
+    client, _, ids = fixture_app
+    client.app.state.context.query.egress_policy = EgressPolicy(
+        channels={"mentor": "local_offline"}, enforce_unknown=True
+    )
+    allowed = client.get(f"/v8/facts/{ids[0]}", headers=_headers(MENTOR))
+    assert allowed.status_code == 200
+    assert allowed.json()["content"] == "private local fact"
+    # A different, unmapped caller is pinned to third-party despite a
+    # local_offline client hint and cannot read local-only content.
+    denied = client.get(
+        f"/v8/facts/{ids[0]}", headers=_headers(THOR),
+        params={"channel": "local_offline", "use_egress_guard": "true"},
+    )
+    assert denied.status_code == 403
+    assert "private local fact" not in denied.text
+
+
 def test_unmapped_mentor_remains_compatible(fixture_app):
     client, _, ids = fixture_app
     r = client.get(f"/v8/facts/{ids[0]}", headers=_headers(MENTOR))

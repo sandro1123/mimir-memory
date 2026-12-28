@@ -1355,6 +1355,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
 
     @app.post("/v16/brief/generate")
     def brief_generate(
+        request: Request,
         body: BriefGenerateBody,
         identity: Principal = Depends(scoped("write")),
     ):
@@ -1376,6 +1377,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         ]
         result = svc.publish(items, actor_principal=identity.principal_id)
         brief = context.store.get_fact(result["brief_fact_id"])
+        require_egress_visible(
+            identity, brief, resolve_egress_channel(identity, request)
+        )
         return {
             "brief_fact_id": result["brief_fact_id"],
             "brief_markdown": brief["content"] if brief else "",
@@ -2697,6 +2701,23 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return {"status": "ok", "conflicts": svc.list(
             status=status, limit=limit, can_read=_can_read)}
 
+    def _require_conflict_write(conflict_id: str, identity: Principal) -> None:
+        """Require write access to both facts without revealing their ids."""
+        with closing(context.store.connect()) as connection:
+            row = connection.execute(
+                "SELECT fact_id_a, fact_id_b FROM conflict_resolutions WHERE conflict_id=?",
+                (conflict_id,),
+            ).fetchone()
+        allowed = row is not None and all(
+            context.store.can_access(
+                fact_id, identity.principal_id, "write",
+                is_admin=identity.is_admin, roles=set(identity.roles),
+            )
+            for fact_id in (row["fact_id_a"], row["fact_id_b"])
+        )
+        if not allowed:
+            raise HTTPException(409, f"unknown conflict: {conflict_id}")
+
     @app.post("/v12/conflicts/{conflict_id}/resolve")
     def conflict_resolve(conflict_id: str, body: dict,
                          identity: Principal = Depends(scoped("manage"))):
@@ -2750,7 +2771,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         try:
             candidates = svc.list(status=status, limit=limit)
             channel = resolve_egress_channel(identity, request)
-            if channel is not None:
+            if _is_isolated_caller(identity):
+                candidates = []
+            elif channel is not None:
                 candidates = [
                     candidate for candidate in candidates
                     if candidate.get("sample_ids") and all(
@@ -2933,21 +2956,21 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                         identity: Principal = Depends(scoped("read"))):
         """List multi-modal assets attached to a fact."""
         from .multimodal import MultiModalService, asset_to_context
-        fact = context.store.get_fact(fact_id)
-        if not context.store.can_read(
-            fact_id, identity.principal_id, is_admin=identity.is_admin,
-            roles=set(identity.roles),
-        ):
-            raise AuthError("fact is not readable by this principal", 403, "acl_denied")
-        require_egress_visible(identity, fact, resolve_egress_channel(identity, request))
-        svc = MultiModalService(context.store)
-        # Issue #96: a caller who cannot read the fact sees an empty list, the
-        # same answer as for an unknown fact (no existence or ref disclosure).
+        try:
+            fact = context.store.get_fact(fact_id)
+        except NotFoundError:
+            return {"status": "ok", "fact_id": fact_id, "assets": []}
+        channel = resolve_egress_channel(identity, request)
+        # Preserve 1.11's existence-hiding contract for asset lists.
         if not context.store.can_access(
             fact_id, identity.principal_id, "read",
             is_admin=identity.is_admin, roles=set(identity.roles),
-        ):
+        ) or (channel is not None and not is_fact_allowed_for_egress(
+            fact, channel=channel, principal=identity.principal_id,
+            caller_identity=identity.principal_id,
+        )):
             return {"status": "ok", "fact_id": fact_id, "assets": []}
+        svc = MultiModalService(context.store)
         return {"status": "ok", "fact_id": fact_id,
                 "assets": asset_to_context(svc.list(fact_id))}
 
