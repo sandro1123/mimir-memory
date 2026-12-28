@@ -87,7 +87,7 @@ class ServiceContext:
     wake: object | None = None  # ProactiveWake for /v13/wake
 
 
-class QueryBody(BaseModel):
+class BaseQueryBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=10_000)
     limit: int = Field(default=10, ge=1, le=100)
@@ -116,6 +116,13 @@ class QueryBody(BaseModel):
     #: conversation under a separate "pending" key, each marked
     #: status=pending / source=conversation. Off = response unchanged.
     include_pending: bool = False
+
+
+class QueryBody(BaseQueryBody):
+    # Only /v8/query supports this opt-in. Never silently accept it on trace.
+    # The channel remains an untrusted client hint.
+    use_egress_guard: bool = False
+    egress_channel: str | None = None
 
 
 class ExpandBody(BaseModel):
@@ -1059,6 +1066,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             include_trace=include_trace,
             detail=body.detail,
             include_superseded=body.include_superseded,
+            use_egress_guard=body.use_egress_guard,
+            egress_channel=body.egress_channel if body.use_egress_guard else None,
+            caller_identity=identity.principal_id if body.use_egress_guard else None,
         ))
         if body.include_pending:
             from .pending_recall import search_pending
@@ -2766,7 +2776,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 "assets": asset_to_context(svc.list(fact_id))}
 
     @app.post("/v12/search/trace")
-    def search_trace(body: QueryBody,
+    def search_trace(body: BaseQueryBody,
                      dedup_threshold: float = 0.8,
                      identity: Principal = Depends(scoped("read"))):
         """v12 recall funnel trace: candidate pool → gate → Jaccard dedup →

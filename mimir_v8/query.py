@@ -13,6 +13,7 @@ from .store import CanonicalStore, NotFoundError
 from .relevance import RelevanceGate
 from .schema import DECAY_HALF_LIFE, SUPERSESSION_STATUSES
 from .dedup import jaccard_similarity
+from .egress_guard import is_fact_allowed_for_egress
 
 
 class CircuitBreaker:
@@ -107,6 +108,12 @@ class QueryRequest:
     #: (那正是「无状态 agent 只读到错的那条」的修复)。置 True 可把它们一并
     #: 召回,每条附 superseded_by / superseded_at,供人工回溯——取代不是删除。
     include_superseded: bool = False
+    #: Explicitly opt in to egress filtering. Disabled for legacy callers.
+    use_egress_guard: bool = False
+    #: Client hint only in this prototype; production must derive it server-side.
+    egress_channel: str | None = None
+    #: Reserved authenticated caller identity for future server-side policy.
+    caller_identity: str | None = None
 
 
 # ── 1.0-C3 出口包裹（The Trust Baseline）────────────────────────
@@ -511,6 +518,16 @@ class QueryKernel:
                 filtered["acl"] += 1
                 dropped_items.append({"fact_id": fact_id, "reason": "filtered:acl"})
                 continue
+            if request.use_egress_guard and not is_fact_allowed_for_egress(
+                fact,
+                channel=request.egress_channel,
+                principal=request.principal_id,
+                caller_identity=request.caller_identity,
+            ):
+                # Keep the count aggregate-only; do not expose blocked fact IDs
+                # through the recall explanation trace.
+                filtered["egress"] = filtered.get("egress", 0) + 1
+                continue
             confidence = fact["confidence_score"] if fact["confidence_score"] is not None else 0.5
             decay = self._decay_factor(
                 fact.get("decay_tier"), fact.get("valid_to"), fact.get("updated_at"), fact.get("valid_from"),
@@ -623,7 +640,14 @@ class QueryKernel:
         returned = len(out_results)
         dropped = max(0, candidates_total - returned)
         drop_reasons: dict = {}
-        if dropped:
+        if request.use_egress_guard:
+            drop_reasons = {reason: n for reason, n in filtered.items() if n}
+            if len(results) > returned:
+                drop_reasons["limit"] = len(results) - returned
+            other = dropped - sum(drop_reasons.values())
+            if other > 0:
+                drop_reasons["other"] = other
+        elif dropped:
             drop_reasons["limit"] = dropped
         budget = {
             "requested": request.limit,
@@ -656,7 +680,9 @@ class QueryKernel:
                 lanes={"profile": self.lane_profile(request).describe()},
                 stages=_stages).to_dict()} if request.include_trace else {}),
             **({"recall_explanation": self._recall_explanation(
-                request, top_results, ranked, filtered, dropped_items)} if request.include_trace else {}),
+                request, top_results, ranked, filtered,
+                None if request.use_egress_guard else dropped_items,
+            )} if request.include_trace else {}),
             "anchor": {"injected": anchor_injected},
             "layers": {"injected": sweep_injected,
                        "l1_dropped": filtered["layer"],
