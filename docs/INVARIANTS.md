@@ -74,3 +74,19 @@
 - 新增跨模块能力必须补：不变量影响评估 + 至少一条自动化验证。
 - 任何“例外直转/绕过治理”必须 ADR 记录，并附补偿控制与审计字段。
 - 本文件随版本演进更新；删除/弱化不变量需单独评审。
+---
+
+## 6. H08 可执行测试索引（2026-12-27）
+
+下表把每条不变量映射到保护它的自动化测试（含 H08 成组测试与既有回归测试），改动相关路径前必须确认对应测试仍通过。
+
+| 不变量 | H08 测试 | 既有回归参考 |
+|:--|:--|:--|
+| INV-01 | `tests/test_h08_fault_injection.py::test_inv01_ledger_failure_mid_tombstone_rolls_back_everything` | `tests/test_retention_fail_closed.py` |
+| INV-02 | `tests/test_h08_fault_injection.py::test_inv02_vector_failure_returns_degraded_not_not_found` | `tests/test_p0a_recall_verdict.py` |
+| INV-03 | `tests/test_h08_replay_suite.py::test_inv03_interleaved_out_of_order_deliveries_do_not_duplicate`、`tests/test_h08_fault_injection.py::test_inv03_outbox_dead_letter_exposes_not_ready_on_readiness_endpoint` | `tests/test_p34_hooks_session_end.py`、`tests/test_p37_projector_recovery.py` |
+| INV-04 | `tests/test_h08_replay_suite.py::test_inv04_replay_key_is_scoped_and_cross_principal_replay_is_rejected`、`tests/test_h08_fault_injection.py::test_inv04_cross_principal_cannot_read_other_private_fact_via_query` | `tests/test_197_authz_read_acl.py`、`tests/test_199_authz_owner_boundary.py` |
+| INV-05 | `tests/test_h08_replay_suite.py::test_inv05_dlp_trajectory_redacts_secret_and_creates_no_facts`、`tests/test_h08_fault_injection.py::test_inv05_auto_ingestion_never_creates_canonical_facts_even_after_many_replays` | `tests/test_p34_hooks_session_end.py` |
+| INV-06 | `tests/test_h08_fault_injection.py::test_inv06_cross_domain_supersession_fails_closed_without_partial_lineage` | `tests/test_p44_supersede.py` |
+| INV-07 | `tests/test_h08_adapter_contract_e2e.py::test_inv07_builtin_adapter_specs_keep_required_fields_and_defaults`、`tests/test_h08_fault_injection.py::test_inv07_session_hook_rejects_explicit_memory_mode` | `tests/test_adapter_registry.py` |
+| INV-08 | `tests/test_h08_fault_injection.py::test_inv08_adapter_manifest_does_not_merge_undeclared_credential_fields` | `tests/test_h10_post_release_check.py` |
