@@ -6,14 +6,14 @@ import os
 import contextlib
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from .store import CanonicalStore, NotFoundError
 from .relevance import RelevanceGate
 from .schema import DECAY_HALF_LIFE, SUPERSESSION_STATUSES
 from .dedup import jaccard_similarity
-from .egress_guard import is_fact_allowed_for_egress
+from .egress_guard import DEFAULT_POLICY, EgressPolicy, is_fact_allowed_for_egress
 
 
 class CircuitBreaker:
@@ -108,11 +108,11 @@ class QueryRequest:
     #: (那正是「无状态 agent 只读到错的那条」的修复)。置 True 可把它们一并
     #: 召回,每条附 superseded_by / superseded_at,供人工回溯——取代不是删除。
     include_superseded: bool = False
-    #: Explicitly opt in to egress filtering. Disabled for legacy callers.
+    #: Optional stricter filtering. Server policy overrides this flag.
     use_egress_guard: bool = False
-    #: Client hint only in this prototype; production must derive it server-side.
+    #: Channel hint bounded by the authenticated principal.
     egress_channel: str | None = None
-    #: Reserved authenticated caller identity for future server-side policy.
+    #: Resolved identity for policy checks; never populated from the request body.
     caller_identity: str | None = None
 
 
@@ -242,8 +242,10 @@ class QueryKernel:
     COOLDOWN_SECONDS = 60.0
 
     def __init__(self, store: CanonicalStore, *, vector=None, fts=None, graph=None,
+                 egress_policy: EgressPolicy = DEFAULT_POLICY,
                  embedder=None, rrf_k: int = 60, cursor_secret: bytes | None = None):
         self.store = store
+        self.egress_policy = egress_policy
         self.vector = vector
         self.fts = fts
         self.graph = graph
@@ -348,7 +350,17 @@ class QueryKernel:
             anchor="closed" if request.use_anchor else "off",
         )
 
+    def _guarded_request(self, request: QueryRequest) -> QueryRequest:
+        channel = self.egress_policy.resolve(
+            request.principal_id, request.egress_channel, opt_in=request.use_egress_guard,
+        )
+        if channel is None:
+            return request
+        return replace(request, use_egress_guard=True, egress_channel=channel,
+                       caller_identity=request.principal_id)
+
     def search(self, request: QueryRequest) -> dict:
+        request = self._guarded_request(request)
         from .recall_trace import RecallStage, RecallTrace
         _t0 = time.monotonic() if request.include_trace else 0.0
         _stages: list = []
@@ -742,6 +754,7 @@ class QueryKernel:
             self.cursor_secret, cursor, scope=expected_scope,
             principal_id=principal_id,
         )
+        channel = self.egress_policy.resolve(principal_id)
         issued = set(payload.get("issued_refs", []))
         unauthorized = [fid for fid in fact_ids if fid not in issued]
         if unauthorized:
@@ -757,7 +770,7 @@ class QueryKernel:
                 raise CursorError("事实已不可用或当前主体无权读取") from exc
             if fact.get("status") != "active" or not self.store.can_read(
                 fid, principal_id, is_admin=is_admin, roles=roles,
-            ):
+            ) or (channel is not None and not is_fact_allowed_for_egress(fact, channel=channel)):
                 raise CursorError("事实已不可用或当前主体无权读取")
             results.append({
                 "fact_id": fid,
@@ -849,6 +862,7 @@ class QueryKernel:
         """v12 recall funnel trace: candidate pool → gate → Jaccard dedup →
         Chronos decay → top-K. Reports per-stage timing, hits and decay factors."""
         import time as _time
+        request = self._guarded_request(request)
         query = request.text.strip()
         stages = []
 
@@ -957,6 +971,10 @@ class QueryKernel:
                 continue
             if not self.store.can_read(
                 fact_id, request.principal_id, is_admin=request.is_admin, roles=roles
+            ):
+                continue
+            if request.use_egress_guard and not is_fact_allowed_for_egress(
+                fact, channel=request.egress_channel,
             ):
                 continue
             facts[fact_id] = fact

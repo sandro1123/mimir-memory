@@ -43,6 +43,7 @@ from .core_memory import (
     RetireCoreMemory,
 )
 from .query import QueryKernel, QueryRequest
+from .egress_guard import DEFAULT_POLICY, filter_facts_for_egress
 from .review import ReviewQueue
 from .schema import (
     CreateFact,
@@ -119,8 +120,8 @@ class BaseQueryBody(BaseModel):
 
 
 class QueryBody(BaseQueryBody):
-    # Only /v8/query supports this opt-in. Never silently accept it on trace.
-    # The channel remains an untrusted client hint.
+    # Both channel names are untrusted hints, never authorization.
+    channel: str | None = None
     use_egress_guard: bool = False
     egress_channel: str | None = None
 
@@ -1039,6 +1040,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 break
         return visible
 
+    def egress_policy():
+        return getattr(context.query, "egress_policy", DEFAULT_POLICY)
+
     def execute_query(body: QueryBody, identity: Principal,
                       *, include_trace: bool = False) -> dict:
         if body.depth not in ("standard", "deep"):
@@ -1047,6 +1051,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             # Filtering by another owner is safe for shared facts, so do not treat it
             # as impersonation. Authorization still happens during canonical hydration.
             pass
+        channel = egress_policy().resolve(
+            identity.principal_id, body.channel, body.egress_channel, opt_in=body.use_egress_guard,
+        )
         result = context.query.search(QueryRequest(
             text=body.text,
             principal_id=identity.principal_id,
@@ -1066,9 +1073,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             include_trace=include_trace,
             detail=body.detail,
             include_superseded=body.include_superseded,
-            use_egress_guard=body.use_egress_guard,
-            egress_channel=body.egress_channel if body.use_egress_guard else None,
-            caller_identity=identity.principal_id if body.use_egress_guard else None,
+            use_egress_guard=channel is not None,
+            egress_channel=channel,
+            caller_identity=identity.principal_id if channel is not None else None,
         ))
         if body.include_pending:
             from .pending_recall import search_pending
@@ -1132,10 +1139,14 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             )
 
     # ---- v15.0 Bootstrap: zero-config agent onboarding -----------------
-    def _bootstrap_payload(identity: Principal) -> dict:
+    def _bootstrap_payload(identity: Principal, request: Request) -> dict:
+        params = request.query_params
+        channel = egress_policy().resolve(
+            identity.principal_id, *params.getlist("channel"), *params.getlist("egress_channel"),
+        )
         with contextlib.closing(context.store.connect()) as conn:
             rows = conn.execute(
-                """SELECT fact_id, content, summary, domain, fact_type, status
+                """SELECT fact_id, content, summary, domain, fact_type, status, sensitivity, egress_policy
                 FROM facts WHERE status='active' ORDER BY fact_id"""
             ).fetchall()
 
@@ -1148,6 +1159,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 is_admin=identity.is_admin, roles=set(identity.roles),
             )
         ]
+
+        if channel is not None:
+            visible = filter_facts_for_egress(visible, channel=channel, principal=identity.principal_id)
 
         iron_rules = [
             {"fact_id": row["fact_id"], "content": row["content"], "summary": row["summary"]}
@@ -1171,14 +1185,14 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
 
     @app.get("/v15/bootstrap")
     @app.get("/bootstrap")
-    def bootstrap_handshake(identity: Principal = Depends(scoped("read"))):
+    def bootstrap_handshake(request: Request, identity: Principal = Depends(scoped("read"))):
         """1.5.0 新 Agent 自举握手协议：返回精简世界观，消除失忆症。"""
-        return _bootstrap_payload(identity)
+        return _bootstrap_payload(identity, request)
 
     @app.get("/v8/hooks/session-start")
-    def session_start_hook(identity: Principal = Depends(scoped("read"))):
+    def session_start_hook(request: Request, identity: Principal = Depends(scoped("read"))):
         """SessionStart hook (#34 A-tier): identity-scoped bootstrap payload."""
-        return _bootstrap_payload(identity)
+        return _bootstrap_payload(identity, request)
 
     @app.get("/v8/hooks/adapters")
     def list_hook_adapters(identity: Principal = Depends(scoped("read"))):

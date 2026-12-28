@@ -45,7 +45,6 @@ INSIGHT_KINDS = frozenset({"pattern", "contradiction", "gap"})
 # 必须由本模块自己算，不能指望下游 gate 兜底。
 _VISIBILITY_STRICTNESS = {"all": 0, "shared": 1, "owner_only": 2}
 _SENSITIVITY_STRICTNESS = {"internal": 0, "confidential": 1, "restricted": 2}
-_EGRESS_STRICTNESS = {"external_allowed": 0, "redacted_external": 1, "local_only": 2}
 
 
 REFLECT_PROMPT = """你是记忆反思器。下面是同一知识域内的若干条已确认事实。
@@ -259,7 +258,6 @@ class ReflectionService:
             owner = Counter(fact["owner_principal"] for fact in facts).most_common(1)[0][0]
             visibility = _strictest([f["visibility"] for f in facts], _VISIBILITY_STRICTNESS)
             sensitivity = _strictest([f["sensitivity"] for f in facts], _SENSITIVITY_STRICTNESS)
-            egress = _strictest([f["egress_policy"] for f in facts], _EGRESS_STRICTNESS)
             for idx, kind, text, confidence in insights:
                 result = candidate_service.create_candidate(
                     CreateCandidate(
@@ -270,7 +268,7 @@ class ReflectionService:
                         proposed_fact_type="pattern",
                         proposed_visibility=visibility,
                         proposed_sensitivity=sensitivity,
-                        proposed_egress_policy=egress,
+                        proposed_egress_policy="local_only",
                         source_id=None,
                         source_hash=None,
                         confidence_score=confidence,
@@ -324,7 +322,7 @@ class ReflectionService:
         with closing(self.store.connect()) as connection:
             rows = connection.execute(
                 """SELECT fact_id, content, summary, owner_principal,
-                          visibility, sensitivity, egress_policy
+                          visibility, sensitivity
                 FROM facts
                 WHERE status='active' AND domain=?
                   AND (recorded_at >= datetime('now', ?) OR updated_at >= datetime('now', ?))

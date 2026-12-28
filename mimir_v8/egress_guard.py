@@ -1,13 +1,57 @@
 """Pure egress policy checks for hydrated Mímir facts.
 
-The channel supplied by a request is only a sandbox context hint. Production
-callers must derive trust from authenticated server-side principal/token data.
+The authenticated principal sets the trust ceiling. Request hints can only
+narrow it; owner filters and admin privileges never change the ceiling.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
+
+
+_THIRD = "external_thirdparty"
+_TRUST_ORDER = ("unknown", _THIRD, "trusted_official", "local_offline")
+
+
+@dataclass(frozen=True)
+class EgressPolicy:
+    """Server configuration. None means legacy mode; unknown means deny all."""
+
+    channels: Mapping[str, str] = field(default_factory=dict)
+    enforce_unknown: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "channels", MappingProxyType(dict(self.channels)))
+
+    def resolve(self, principal: str | None, *hints: str | None,
+                opt_in: bool = False) -> str | None:
+        name = (principal or "").strip()
+        if name.casefold() == "thor" or not name:
+            ceiling = _THIRD
+        elif name in self.channels:
+            ceiling = self.channels[name]
+            if ceiling not in _TRUST_ORDER:
+                return "unknown"
+        elif self.enforce_unknown:
+            ceiling = _THIRD
+        elif not opt_in:
+            return None
+        elif all(hint is None for hint in hints):
+            # Legacy opt-in without a known destination must not release facts.
+            return "unknown"
+        else:
+            ceiling = "local_offline"
+
+        claims = [hint for hint in hints if hint is not None]
+        if any(hint not in _TRUST_ORDER for hint in claims):
+            return "unknown"
+        return min([ceiling, *claims], key=_TRUST_ORDER.index)
+
+
+DEFAULT_POLICY = EgressPolicy()
 
 
 # Only the two known non-restricted values from the canonical facts schema.
@@ -23,9 +67,8 @@ def is_fact_allowed_for_egress(
 ) -> bool:
     """Return whether a hydrated fact is usable by the requested channel.
 
-    ``principal`` and ``caller_identity`` are reserved for a future server-side
-    identity-to-channel policy. They deliberately do not let client claims
-    elevate trust in this sandbox prototype.
+    ``channel`` is the resolved ceiling, not a raw request parameter.
+    Identity arguments are retained for compatibility; they grant no access.
     """
     if channel == "local_offline":
         return True
