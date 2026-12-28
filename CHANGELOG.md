@@ -6,6 +6,22 @@
 
 ---
 
+## v1.11.0 — 2026-12-28 · Shield · 安全护盾
+
+**安全加固版 / Security hardening release** · Schema 21，无迁移。落地 1.11.0 安全主线 G01、G03（含默认 v2 fail-closed）、G06、H08、H10；K01–K04 运维面板顺延至 1.12.0。生产仍为 1.10.1，本版部署需单独按发版流程授权执行。
+
+**已知问题与边界 / Known issues and boundaries**：
+- **联邦默认收紧到 v2**：`FederationService.register_peer` 与 `export_events` 默认拒绝旧 v1 共享密钥路径；过渡期未迁移 peer 须显式传 `allow_legacy_v1=True`（或脚本加 `--legacy-v1`），否则报错。旧 v1 入站 `ingest_envelope` 仍兼容并记 WARNING 降级日志；v1 硬截止时间与逐事件签名留待后续 G3 安全门终检。
+- **G01 写入边界不变**：`POST /v8/facts`（mimir_write）仍按设计不扫描注入直接落库，`remember` 仅 DLP 脱敏入候选；本版用测试钉死该边界，不改产品语义。
+- H10 发布后金标复查脚本只做检查与报告留档，不自动安装 timer、不改调度配置；部署后仍需按 `docs/ops/RELEASE.md` 手动配置持久一次性复查任务并检查 health/治理/抽取/日志。
+
+- **联邦密钥隔离与默认 v2 fail-closed / Federation recipient isolation & default v2**（G03，#130、#134 及 G03 基础）：新增 Ed25519/X25519 身份密钥持久化与 `register_peer_v2`，v2 信封改为按收件人 X25519 ECDH + HKDF + AES-256-GCM 加密，未授权第三方即便握过手也无法解密；伪造发送者公钥的信封拒收。默认禁止 `register_peer` 和 `export_events` 走 v1 共享 Fernet 密钥（堵死向未注册或 v1 peer 静默降级），显式 legacy 开关才放行；补自愈加列并发 duplicate-column 竞态保护并声明仅支持前滚；v1 入站打 WARNING 降级日志。
+- **写入路径防投毒边界测试 / Write-path injection boundary**（G01，#128）：`tests/test_g01_write_boundary.py` 钉死三条写路径防护差异；`docs/DEV-PROCESS.md` 记录该安全边界。
+- **MCP 工具描述自审与守则 / MCP tool description rule**（G06）：确认 29 个工具描述均为静态字符串；`docs/DEV-PROCESS.md` 新增规则，禁止运行时拼接工具描述。
+- **回放、适配器契约与故障注入测试集 / Replay, adapter & fault suites**（H08，#133）：新增合成回放轨迹集（幂等/乱序/DLP/跨主体冲突）、claude-code/codex/Mirasim/pi/Hermes 适配器契约端到端测试，以及按 INV-01~08 编号的故障注入测试；`docs/INVARIANTS.md` 增加测试索引与自动死链检查。
+- **发布后金标复查脚本 / Post-release golden check**（H10，#129）：新增 `scripts/post_release_golden_check.py`，核对发布标签、服务 `/health` 与评测器版本/schema 一致，从 case rank 复算指标核对 floor 判定，报告以 0600 权限原子写入且不覆盖旧报告；远程目标强制 HTTPS，health 与金标请求拒绝重定向以防 token 泄露；`docs/ops/RELEASE.md` 增加使用说明。
+- **路线图定稿 / Roadmap scope alignment**（#131、#134）：正式作废 2026-11-16 的 2.0 scope 文档（保留原始 gate 判据供追溯），G1–G4 拆入 1.11–1.19 各版验收；`docs/VERSIONING.md` 增加强制文档作废机制；K01–K04 顺延至 1.12.0。
+
 ## v1.10.1 — 2026-12-18 · Visible · 可见（阶段收口）
 
 **阶段收口版 / Stage closeout** · Schema 21，无迁移。收口 1.10.0 部署后遗留的看板、CDC 留痕与存在性耗时差问题；`v1.10.0` tag 不动。
