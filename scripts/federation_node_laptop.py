@@ -16,16 +16,23 @@ from mimir_v8.store import CanonicalStore
 
 ROOT = Path(r"C:\mimir-work\fed_test")
 ROOT.mkdir(exist_ok=True)
-MODE = sys.argv[1] if len(sys.argv) > 1 else ""
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+LEGACY = "--legacy-v1" in sys.argv[1:]
+MODE = ARGS[0] if ARGS else ""
 
 svc = FederationService(CanonicalStore(ROOT / "laptop.db"), node_id="laptop")
 
 if MODE == "pubkey":
-    print(json.dumps({"node_id": "laptop", "public_key": svc.public_key}))
+    print(json.dumps({"node_id": "laptop", "public_key": svc.public_key,
+                      "ed25519_public_key": svc.identity_keys.ed25519_public_key,
+                      "x25519_public_key": svc.identity_keys.x25519_public_key}))
 
 elif MODE == "register-n100":
-    key = json.loads((ROOT / "n100.pubkey.json").read_text(encoding="utf-8"))["public_key"]
-    r = svc.register_peer("n100", key)
+    data = json.loads((ROOT / "n100.pubkey.json").read_text(encoding="utf-8"))
+    if LEGACY:
+        r = svc.register_peer("n100", data["public_key"], allow_legacy_v1=True)
+    else:
+        r = svc.register_peer_v2("n100", data["ed25519_public_key"], data["x25519_public_key"])
     print(json.dumps(r))
 
 elif MODE == "publish":
@@ -36,7 +43,7 @@ elif MODE == "publish":
     print(json.dumps({"published": 2}))
 
 elif MODE == "export-to-n100":
-    env = svc.export_events(since=0, to_peer="n100")
+    env = svc.export_events(since=0, to_peer="n100", allow_legacy_v1=LEGACY)
     (ROOT / "laptop_to_n100.envelope.json").write_text(
         json.dumps(env, ensure_ascii=False), encoding="utf-8")
     print(json.dumps({"written": "laptop_to_n100.envelope.json", "count": env["count"]}))

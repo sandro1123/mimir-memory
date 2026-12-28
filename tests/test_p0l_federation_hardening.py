@@ -51,9 +51,9 @@ class TestFederationHardening(unittest.TestCase):
             store = _store(tmp)
             sa = self._service(store)
             sb = FederationService(store, node_id="node-b")
-            sa.register_peer("node-b", sb.public_key)
-            sb.register_peer("node-a", sa.public_key)
-            export = sb.export_events(since=0, to_peer="node-a")
+            sa.register_peer("node-b", sb.public_key, allow_legacy_v1=True)
+            sb.register_peer("node-a", sa.public_key, allow_legacy_v1=True)
+            export = sb.export_events(since=0, to_peer="node-a", allow_legacy_v1=True)
             tampered = dict(export)
             # 伪造：声明发给 node-x 但内容是发给 node-a 的
             tampered["to_peer"] = "node-x"
@@ -71,7 +71,7 @@ class TestFederationHardening(unittest.TestCase):
             store = _store(tmp)
             sa = self._service(store)
             sc = FederationService(store, node_id="node-c")
-            sa.register_peer("node-c", sc.public_key)
+            sa.register_peer("node-c", sc.public_key, allow_legacy_v1=True)
             forged = encrypt_envelope(
                 {"from_node": "node-c", "to_peer": "node-a", "events": []},
                 sc.public_key)
@@ -107,8 +107,8 @@ class TestFederationHardening(unittest.TestCase):
             store = _store(tmp)
             sa = self._service(store)
             sb = FederationService(store, node_id="node-b")
-            sa.register_peer("node-b", sb.public_key)
-            sb.register_peer("node-a", sa.public_key)
+            sa.register_peer("node-b", sb.public_key, allow_legacy_v1=True)
+            sb.register_peer("node-a", sa.public_key, allow_legacy_v1=True)
             big_payload = {"from_node": "node-b", "to_peer": "node-a",
                            "events": [
                                {"key": f"k{i}", "lamport": 1,
@@ -124,7 +124,7 @@ class TestFederationHardening(unittest.TestCase):
             store = _store(tmp)
             sa = self._service(store)
             sb = FederationService(store, node_id="node-b")
-            sa.register_peer("node-b", sb.public_key)
+            sa.register_peer("node-b", sb.public_key, allow_legacy_v1=True)
             payload = {"from_node": "node-b", "to_peer": "node-c", "events": []}
             env = {"from_node": "node-b", "to_peer": "node-a",
                    "ciphertext": encrypt_envelope(payload, sb.public_key)}
@@ -136,7 +136,7 @@ class TestFederationHardening(unittest.TestCase):
             store = _store(tmp)
             sa = self._service(store)
             sb = FederationService(store, node_id="node-b")
-            sa.register_peer("node-b", sb.public_key)
+            sa.register_peer("node-b", sb.public_key, allow_legacy_v1=True)
             payload = {
                 "from_node": "node-b",
                 "to_peer": "node-a",
@@ -159,7 +159,7 @@ class TestFederationHardening(unittest.TestCase):
             store = _store(tmp)
             sa = self._service(store)
             sb = FederationService(store, node_id="node-b")
-            sa.register_peer("node-b", sb.public_key)
+            sa.register_peer("node-b", sb.public_key, allow_legacy_v1=True)
             payload = {"from_node": "node-b", "to_peer": "node-a", "events": {}}
             env = {"from_node": "node-b", "to_peer": "node-a",
                    "ciphertext": encrypt_envelope(payload, sb.public_key)}

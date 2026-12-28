@@ -80,11 +80,11 @@ def test_ingest_envelope_v1_path_logs_degradation_warning(caplog):
         node_a = FederationService(store_a, node_id="node-a")
         node_c = FederationService(store_c, node_id="node-c")
         # Old-style handshake: shared Fernet key, no v2 identity involved.
-        node_a.register_peer("node-c", node_c.public_key)
-        node_c.register_peer("node-a", node_a.public_key)
+        node_a.register_peer("node-c", node_c.public_key, allow_legacy_v1=True)
+        node_c.register_peer("node-a", node_a.public_key, allow_legacy_v1=True)
         node_a.append_event({"key": "k1", "lamport": 1, "node_id": "node-a",
                               "op": "set", "value": "hello-v1"})
-        envelope = node_a.export_events(since=0, to_peer="node-c")
+        envelope = node_a.export_events(since=0, to_peer="node-c", allow_legacy_v1=True)
         assert envelope["envelope_version"] == 1
 
         with caplog.at_level(logging.WARNING, logger="mimir_v8.federation"):

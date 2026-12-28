@@ -62,9 +62,11 @@ class _TwoNodes:
         self.n2 = FederationService(
             CanonicalStore(root / "n2.db"), node_id="desktop"
         )
-        # pre-shared key handshake: n1 registers n2's key and vice versa
-        self.n1.register_peer("desktop", self.n2.public_key)
-        self.n2.register_peer("n100", self.n1.public_key)
+        # G03 default v2 handshake: register real public keys
+        ik1 = self.n1.identity_keys
+        ik2 = self.n2.identity_keys
+        self.n1.register_peer_v2("desktop", ik2.ed25519_public_key, ik2.x25519_public_key)
+        self.n2.register_peer_v2("n100", ik1.ed25519_public_key, ik1.x25519_public_key)
         return self
 
     def __exit__(self, *exc):
@@ -161,8 +163,8 @@ class TestFederationSync(unittest.TestCase):
                 CanonicalStore(Path(t._tmp.name) / "fresh.db"),
                 node_id="cloud",
             )
-            fresh.register_peer("n100", t.n1.public_key)
-            t.n1.register_peer("cloud", fresh.public_key)
+            fresh.register_peer_v2("n100", t.n1.identity_keys.ed25519_public_key, t.n1.identity_keys.x25519_public_key)
+            t.n1.register_peer_v2("cloud", fresh.identity_keys.ed25519_public_key, fresh.identity_keys.x25519_public_key)
             later = t.n1.export_events(since=2, to_peer="cloud")
             result = fresh.ingest_envelope(later)
             self.assertEqual(result["applied"], 1)
@@ -178,7 +180,7 @@ class TestFederationSync(unittest.TestCase):
             )
             rogue.append_event({"key": "x", "lamport": 99, "node_id": "rogue",
                                 "op": "set", "value": "evil"})
-            env = rogue.export_events(since=0, to_peer="desktop")
+            env = rogue.export_events(since=0, to_peer="desktop", allow_legacy_v1=True)
             with self.assertRaises(FederationError):
                 t.n1.ingest_envelope(env)
 

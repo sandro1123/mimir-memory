@@ -79,11 +79,11 @@ def test_legacy_v1_peer_unaffected_by_v2_wiring():
         node_c = FederationService(store_c, node_id="node-c")
         # Old-style handshake: both sides register the SAME shared Fernet
         # key under each other's node_id — no v2 involved at all.
-        node_a.register_peer("node-c", node_c.public_key)
-        node_c.register_peer("node-a", node_a.public_key)
+        node_a.register_peer("node-c", node_c.public_key, allow_legacy_v1=True)
+        node_c.register_peer("node-a", node_a.public_key, allow_legacy_v1=True)
         node_a.append_event({"key": "k1", "lamport": 1, "node_id": "node-a",
                               "op": "set", "value": "hello-v1"})
-        envelope = node_a.export_events(since=0, to_peer="node-c")
+        envelope = node_a.export_events(since=0, to_peer="node-c", allow_legacy_v1=True)
         assert envelope["envelope_version"] == 1
         result = node_c.ingest_envelope(envelope)
         assert result["applied"] == 1
