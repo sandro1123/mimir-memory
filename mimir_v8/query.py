@@ -641,6 +641,7 @@ class QueryKernel:
                     principal_id=request.principal_id,
                     offset=0,
                     issued_refs=[r["fact_id"] for r in top_results],
+                    egress_channel=request.egress_channel,
                 )
             }
         # roadmap #14 预算诚实：默认路径也必须显式说明"你比候选少看了多少、
@@ -754,7 +755,7 @@ class QueryKernel:
             self.cursor_secret, cursor, scope=expected_scope,
             principal_id=principal_id,
         )
-        channel = self.egress_policy.resolve(principal_id)
+        channel = payload.get("egress_channel")
         issued = set(payload.get("issued_refs", []))
         unauthorized = [fid for fid in fact_ids if fid not in issued]
         if unauthorized:

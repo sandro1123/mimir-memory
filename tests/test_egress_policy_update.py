@@ -41,14 +41,14 @@ def fixture_app(tmp_path):
         egress_policy=EgressPolicy(channels={"thor": "external_thirdparty"}),
     )
     tokens = {principal: f"egress-update-{principal}"
-              for principal in ("thor", "admin")}
+              for principal in ("thor", "admin", "unmapped")}
     token_file = tmp_path / "tokens.json"
     token_file.write_text(json.dumps({"principals": [
         {"id": principal,
          "token_sha256": hashlib.sha256(tokens[principal].encode()).hexdigest(),
          "scopes": ["read", "write", "admin"] if admin else ["read", "write"],
          "admin": admin}
-        for principal, admin in (("thor", False), ("admin", True))
+        for principal, admin in (("thor", False), ("admin", True), ("unmapped", False))
     ]}))
     context = ServiceContext(store=store, token_store=TokenStore(token_file), query=query)
     with TestClient(create_app(context)) as client:
@@ -112,6 +112,29 @@ def test_admin_update_records_old_and_new_policy_and_immediately_filters_reads(f
     assert query.status_code == 200 and query.json()["results"] == []
     assert bootstrap.status_code == 200
     assert fact_id not in json.dumps(bootstrap.json())
+
+
+def test_expand_keeps_issued_egress_channel_for_unmapped_principal(fixture_app):
+    client, store, fact_id, tokens = fixture_app
+
+    indexed = client.post(
+        "/v8/query", headers=_headers(tokens, "unmapped"),
+        params={"channel": "external_thirdparty", "use_egress_guard": "true"},
+        json={"text": "public workflow fact", "detail": "index",
+              "channel": "external_thirdparty", "use_egress_guard": True},
+    )
+    assert indexed.status_code == 200, indexed.text
+    cursor = indexed.json()["recall_cursor"]
+
+    updated = _patch(client, tokens, fact_id, "admin", egress_policy="local_only")
+    assert updated.status_code == 200, updated.text
+
+    expanded = client.post(
+        "/v8/query/expand", headers=_headers(tokens, "unmapped"),
+        json={"cursor": cursor, "fact_ids": [fact_id]},
+    )
+    assert expanded.status_code == 400
+    assert store.get_fact(fact_id)["egress_policy"] == "local_only"
 
 
 def test_egress_update_does_not_accept_owner_or_acl_fields(fixture_app):
