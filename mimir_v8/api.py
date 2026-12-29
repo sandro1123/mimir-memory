@@ -1062,15 +1062,17 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return getattr(context.query, "egress_policy", DEFAULT_POLICY)
 
     def resolve_egress_channel(identity: Principal, request: Request,
-                               *hints: str | None) -> str | None:
-        """Resolve server identity first; request hints can only narrow it."""
+                               *hints: str | None,
+                               opt_in: bool | None = None) -> str | None:
+        """Resolve the server ceiling; all request hints can only narrow it."""
         params = request.query_params
+        query_opt_in = params.get("use_egress_guard", "").lower() == "true"
         return egress_policy().resolve(
             identity.principal_id,
             *hints,
             *params.getlist("channel"),
             *params.getlist("egress_channel"),
-            opt_in=params.get("use_egress_guard", "").lower() == "true",
+            opt_in=query_opt_in if opt_in is None else opt_in or query_opt_in,
         )
 
     def require_egress_visible(identity: Principal, fact: dict,
@@ -1116,16 +1118,24 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return bool(row) and candidate_visible(dict(row), channel)
 
     def execute_query(body: QueryBody, identity: Principal,
-                      *, include_trace: bool = False) -> dict:
+                      *, include_trace: bool = False,
+                      request: Request | None = None) -> dict:
         if body.depth not in ("standard", "deep"):
             raise HTTPException(422, "depth must be one of ('standard', 'deep')")
         if body.owner_principal and not identity.can_act_as(body.owner_principal):
             # Filtering by another owner is safe for shared facts, so do not treat it
             # as impersonation. Authorization still happens during canonical hydration.
             pass
-        channel = egress_policy().resolve(
-            identity.principal_id, body.channel, body.egress_channel, opt_in=body.use_egress_guard,
-        )
+        if request is None:
+            channel = egress_policy().resolve(
+                identity.principal_id, body.channel, body.egress_channel,
+                opt_in=body.use_egress_guard,
+            )
+        else:
+            channel = resolve_egress_channel(
+                identity, request, body.channel, body.egress_channel,
+                opt_in=body.use_egress_guard,
+            )
         result = context.query.search(QueryRequest(
             text=body.text,
             principal_id=identity.principal_id,
@@ -1155,7 +1165,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 context.store, body.text, principal_id=identity.principal_id,
                 is_admin=identity.is_admin, limit=body.limit,
                 owner_principal=body.owner_principal, domain=body.domain,
-                fact_type=body.fact_type,
+                fact_type=body.fact_type, channel=channel,
             )
         try:
             context.store.write_audit(
@@ -1592,9 +1602,10 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return {"projectors": projector_status(), "event_head": context.store.event_head()}
 
     @app.post("/v8/query")
-    def query_v8(body: QueryBody, identity: Principal = Depends(scoped("read")),
+    def query_v8(body: QueryBody, request: Request,
+                 identity: Principal = Depends(scoped("read")),
                  trace: bool = Query(default=False)):
-        return execute_query(body, identity, include_trace=trace)
+        return execute_query(body, identity, include_trace=trace, request=request)
 
     @app.post("/v8/query/expand")
     def query_expand(body: ExpandBody,

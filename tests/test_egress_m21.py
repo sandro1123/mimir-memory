@@ -73,7 +73,10 @@ def fixture_app(tmp_path, monkeypatch):
             ("item-test", "mentor", "user_profile", ids[0], fact["current_version"],
              0, fact["content"], fact["content_hash"], source_event_seq))
         db.commit()
-    query = QueryKernel(store, fts=fts, egress_policy=EgressPolicy())
+    query = QueryKernel(
+        store, fts=fts,
+        egress_policy=EgressPolicy(channels={"thor": "external_thirdparty"}),
+    )
     from mimir_v8 import schema
     monkeypatch.setattr(schema, "_DYNAMIC_AGENTS", {"thor", "mentor"})
     blackboard = Mock()
@@ -228,3 +231,41 @@ def test_config_rejects_non_mapping_root_and_null_policy(tmp_path):
         path.write_text(yaml_text, encoding="utf-8")
         with pytest.raises(MimirConfigError):
             load_egress_policy(path)
+
+
+def test_default_policy_is_opt_in_and_thor_requires_explicit_mapping():
+    policy = EgressPolicy()
+    assert policy.resolve("thor") is None
+    assert policy.resolve("thor", "local_offline", opt_in=True) == "external_thirdparty"
+    explicit = EgressPolicy(channels={"thor": "external_thirdparty"})
+    assert explicit.resolve("thor") == "external_thirdparty"
+    assert explicit.resolve("thor", "local_offline") == "external_thirdparty"
+
+
+def test_query_body_and_url_hints_only_narrow_authenticated_ceiling(fixture_app):
+    client, _, _ = fixture_app
+    client.app.state.context.query.egress_policy = EgressPolicy(
+        channels={"mentor": "local_offline"}
+    )
+    response = client.post(
+        "/v8/query?channel=local_offline&egress_channel=external_thirdparty"
+        "&use_egress_guard=true",
+        headers=_headers(MENTOR),
+        json={"text": "fact", "channel": "local_offline",
+              "egress_channel": "external_thirdparty",
+              "use_egress_guard": True, "limit": 20},
+    )
+    assert response.status_code == 200
+    assert "exportable fact" in response.text
+    assert "private local fact" not in response.text
+    assert "restricted fact" not in response.text
+
+
+def test_configured_thor_local_offline_is_not_overridden(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "egress_policy:\n  channels:\n    thor: local_offline\n",
+        encoding="utf-8",
+    )
+    policy = load_egress_policy(path)
+    assert policy.resolve("thor") == "local_offline"

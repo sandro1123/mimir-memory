@@ -29,15 +29,15 @@ class EgressPolicy:
     def resolve(self, principal: str | None, *hints: str | None,
                 opt_in: bool = False) -> str | None:
         name = (principal or "").strip()
-        if name.casefold() == "thor" or not name:
-            ceiling = _THIRD
-        elif name in self.channels:
+        if name in self.channels:
             ceiling = self.channels[name]
             if ceiling not in _TRUST_ORDER:
                 return "unknown"
         elif self.enforce_unknown:
             ceiling = _THIRD
         elif not opt_in:
+            # Egress is opt-in: without an explicit principal rule or the
+            # unknown-principal enforcement switch, preserve 1.11 behavior.
             return None
         elif all(hint is None for hint in hints):
             # Opt-in without a known destination must not release facts.

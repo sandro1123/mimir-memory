@@ -11,6 +11,7 @@ from mimir_v8 import governance, schema
 from mimir_v8.api import ServiceContext, create_app
 from mimir_v8.auth import TokenStore
 from mimir_v8.candidates import CandidateService
+from mimir_v8.egress_guard import EgressPolicy
 from mimir_v8.learning import LearningService
 from mimir_v8.query import QueryKernel, QueryRequest
 from mimir_v8.reflect import ReflectionService
@@ -70,7 +71,10 @@ def all_ids(store):
 def kernel(store):
     fts = Mock()
     fts.search_ids.side_effect = lambda *a, **kw: all_ids(store)
-    return QueryKernel(store, fts=fts)
+    return QueryKernel(
+        store, fts=fts,
+        egress_policy=EgressPolicy(channels={"thor": THIRD}),
+    )
 
 
 @pytest.fixture
@@ -122,7 +126,7 @@ def test_mapped_and_unmapped_principals(client, rows, kernel, monkeypatch):
     policy = EgressPolicy(enforce_unknown=True, channels={"mentor": LOCAL, "jarvis": OFFICIAL,
                                                           "thor": LOCAL})
     monkeypatch.setattr(kernel, "egress_policy", policy)
-    for name, count in (("thor", 1), ("unmapped", 1), ("jarvis", 2), ("mentor", 4)):
+    for name, count in (("thor", 4), ("unmapped", 1), ("jarvis", 2), ("mentor", 4)):
         assert len(query(client, name, channel=LOCAL)["results"]) == count
         start = client.get(START, headers=headers(name)).json()
         assert len(start["iron_rules"]) == count

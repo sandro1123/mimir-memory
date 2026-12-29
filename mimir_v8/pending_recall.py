@@ -18,6 +18,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from .auth import ISOLATED_PRINCIPALS, PRINCIPAL_ALIASES, TEAM_READ_SHARE
+from .egress_guard import is_fact_allowed_for_egress
 
 #: "当天对话" is a rolling window, not a calendar day, so a 00:30 query
 #: still sees what was said at 23:50.
@@ -81,14 +82,16 @@ def _score(terms: list[str], text: str) -> float:
 
 def search_pending(store, text: str, *, principal_id: str, is_admin: bool = False,
                    limit: int = 10, owner_principal: str | None = None,
-                   domain: str | None = None, fact_type: str | None = None) -> dict:
+                   domain: str | None = None, fact_type: str | None = None,
+                   channel: str | None = None) -> dict:
     terms = _terms(text)
     since = (datetime.now(timezone.utc) - timedelta(hours=PENDING_WINDOW_HOURS)).isoformat()
     items: list[dict] = []
     with contextlib.closing(store.connect()) as connection:
         for row in connection.execute(
             f"""SELECT candidate_id, status, summary, content, proposed_owner_principal,
-            proposed_domain, proposed_fact_type, proposed_sensitivity, created_at
+            proposed_domain, proposed_fact_type, proposed_sensitivity,
+            proposed_egress_policy, created_at
             FROM candidate_facts WHERE status IN ({",".join("?" * len(PENDING_STATUSES))})
             ORDER BY created_at DESC LIMIT ?""",
             (*PENDING_STATUSES, PENDING_SCAN_LIMIT),
@@ -105,6 +108,13 @@ def search_pending(store, text: str, *, principal_id: str, is_admin: bool = Fals
                                         fact_type=row["proposed_fact_type"],
                                         is_admin=is_admin):
                 continue
+            if channel is not None and not is_fact_allowed_for_egress(
+                {"egress_policy": row["proposed_egress_policy"],
+                 "sensitivity": row["proposed_sensitivity"]},
+                channel=channel,
+                principal=principal_id,
+            ):
+                continue
             score = _score(terms, f"{row['summary']}\n{row['content']}")
             if score < MIN_TERM_SHARE:
                 continue
@@ -117,7 +127,9 @@ def search_pending(store, text: str, *, principal_id: str, is_admin: bool = Fals
             })
         # Conversations carry no domain or fact type, so a domain/type
         # filter excludes them rather than guessing.
-        if not (domain or fact_type):
+        # Conversation messages have no egress metadata. Any non-local
+        # channel must fail closed rather than infer trust from the owner.
+        if channel in (None, "local_offline") and not (domain or fact_type):
             for row in connection.execute(
                 """SELECT m.message_id, m.source_id, m.role, m.content_redacted, m.created_at,
                 s.owner_principal FROM conversation_messages m
