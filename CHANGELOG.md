@@ -6,6 +6,20 @@
 
 ---
 
+## v1.11.1 — 2026-12-29 · Shield · 安全护盾（发布准备中）
+
+**安全收口版 / Security closeout release** · Schema 21，无迁移。
+
+- **egress 门禁**：按认证 principal 绑定第三方外发上限；请求提示只能收窄，不能提升信任。
+- **待审召回 fail-closed**：`include_pending` 对候选应用 egress 过滤；没有 egress 元数据的 conversation 在非本地 channel 下不返回。
+- **管理员 egress 管理接口**：`PATCH /v8/facts/{fact_id}` 支持仅 admin 修改 `egress_policy`，写入版本事件并记录旧/新策略；非 admin、非法值和 restricted 外发均拒绝。
+- **生产运维数据**：M3 已通过正式 API 将 28 条非敏感技术事实分级为 `external_allowed`；这是生产数据操作，不属于代码仓变更。
+- **M4 边界**：自动捕获 hook 仍暂停，本版不恢复 M4，不修改 hook、settings 或 pause 标记。
+
+> **运维侧 / Operations**：生产 M3 热修已由独立运维流程部署并验收；正式发布仍需 CI、主人批准、tag、GitHub Release 和按 `docs/ops/RELEASE.md` 重新走发布门禁。生产配置与白名单数据不随代码仓发布。
+
+---
+
 ## v1.11.0 — 2026-12-28 · Shield · 安全护盾
 
 **安全加固版 / Security hardening release** · Schema 21，无迁移。落地 1.11.0 安全主线 G01、G03（含默认 v2 fail-closed）、G06、H08、H10；K01–K04 运维面板顺延至 1.12.0。生产仍为 1.10.1，本版部署需单独按发版流程授权执行。

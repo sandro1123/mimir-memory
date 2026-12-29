@@ -330,7 +330,7 @@ class LearningService:
                 proposed_fact_type=fact["fact_type"],
                 proposed_visibility=fact["visibility"],
                 proposed_sensitivity=fact["sensitivity"],
-                proposed_egress_policy=fact["egress_policy"],
+                proposed_egress_policy="local_only",
                 confidence_score=fact["confidence_score"],
                 uncertainty_reasons=("correction_requires_review", reason),
                 supersedes_fact_id=fact_id,

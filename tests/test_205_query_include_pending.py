@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 
 from mimir_v8.api import ServiceContext, create_app
 from mimir_v8.auth import TokenStore
+from mimir_v8.egress_guard import EgressPolicy
 from mimir_v8 import pending_recall
 from mimir_v8.pending_recall import MAX_TERMS, PENDING_WINDOW_HOURS, _terms, default_read_allowed
 from mimir_v8.query import QueryKernel
@@ -224,6 +225,45 @@ class TestRuleParityWithFacts(unittest.TestCase):
                                                  domain=domain, fact_type=fact_type),
                             store.can_read(fid, reader),
                         )
+
+
+class TestPendingEgress(_Base):
+    def test_external_channels_drop_local_candidates_and_conversations(self):
+        candidate_id = _candidate(self.store, "thor")
+        message_id = _message(self.store, "thor")
+        brokkr_candidate = _candidate(self.store, "brokkr")
+        brokkr_message = _message(self.store, "brokkr")
+        self.fx.client.app.state.context.query.egress_policy = EgressPolicy(
+            channels={"thor": "external_thirdparty", "brokkr": "external_thirdparty"}
+        )
+
+        for principal in ("thor", "brokkr"):
+            response = self.fx.query(
+                principal, include_pending=True, use_egress_guard=True,
+                channel="external_thirdparty",
+            )
+            items = response["pending"]["items"]
+            ids = {item.get("candidate_id") or item.get("message_id") for item in items}
+            self.assertEqual(ids, set())
+            self.assertNotIn(candidate_id, ids)
+            self.assertNotIn(message_id, ids)
+            self.assertNotIn(brokkr_candidate, ids)
+            self.assertNotIn(brokkr_message, ids)
+            self.assertFalse(any(item["kind"] == "conversation" for item in items))
+
+    def test_none_and_local_offline_keep_legacy_pending_visibility(self):
+        candidate_id = _candidate(self.store, "thor")
+        message_id = _message(self.store, "thor")
+        self.fx.client.app.state.context.query.egress_policy = EgressPolicy(
+            channels={"thor": "local_offline"}
+        )
+        for body in ({"include_pending": True},
+                     {"include_pending": True, "channel": "local_offline",
+                      "use_egress_guard": True}):
+            items = self.fx.query("thor", **body)["pending"]["items"]
+            ids = {item.get("candidate_id") or item.get("message_id") for item in items}
+            self.assertIn(candidate_id, ids)
+            self.assertIn(message_id, ids)
 
 
 if __name__ == "__main__":

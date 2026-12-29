@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-MIMIR_VERSION = "1.11.0"
+MIMIR_VERSION = "1.11.1"
 SCHEMA_VERSION = 21
 
 DECAY_TIERS = frozenset({"L0_never", "L1_preference", "L2_config", "L3_event", "L4_temporary", "L5_ephemeral"})
@@ -267,6 +267,7 @@ class UpdateFact:
     valid_from: str | None = None
     valid_to: str | None = None
     decay_tier: str | None = None
+    egress_policy: str | None = None
     change_reason: str = "canonical fact updated"
     idempotency_key: str | None = None
 
@@ -280,6 +281,8 @@ class UpdateFact:
             raise ValidationError("summary must contain 1 to 2000 characters")
         if self.human_status is not None:
             _choice("human_status", self.human_status, HUMAN_STATUSES)
+        if self.egress_policy is not None:
+            _choice("egress_policy", self.egress_policy, EGRESS_POLICIES)
         if self.confidence_score is not None and not 0 <= self.confidence_score <= 1:
             raise ValidationError("confidence_score must be between 0 and 1")
         if self.decay_tier is not None:
@@ -294,6 +297,7 @@ class UpdateFact:
                 self.decay_tier,
                 self.valid_from,
                 self.valid_to,
+                self.egress_policy,
             )
         ):
             raise ValidationError("update must change at least one field")
@@ -307,6 +311,7 @@ class UpdateFact:
             valid_from=self.valid_from,
             valid_to=self.valid_to,
             decay_tier=self.decay_tier,
+            egress_policy=self.egress_policy,
             change_reason=_required_text("change_reason", self.change_reason, 2_000),
             idempotency_key=self.idempotency_key.strip() if self.idempotency_key else None,
         )

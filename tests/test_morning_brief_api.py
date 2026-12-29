@@ -48,6 +48,23 @@ def test_brief_generate_requires_write_scope():
         tmp.cleanup()
 
 
+def test_brief_generate_does_not_return_local_fact_to_external_channel():
+    client, _, tmp = _make_client(["write"])
+    try:
+        resp = client.post(
+            "/v16/brief/generate?use_egress_guard=true&channel=external_thirdparty",
+            json={"items": [{"kind": "rss_item", "source_id": "synthetic",
+                             "title": "private synthetic brief", "body": "secret text"}],
+                  "as_of": None},
+            headers=_auth(),
+        )
+        assert resp.status_code == 403
+        assert "private synthetic brief" not in resp.text
+        assert "secret text" not in resp.text
+    finally:
+        tmp.cleanup()
+
+
 def test_brief_generate_publishes_brief_and_cards():
     client, store, tmp = _make_client(["write"])
     try:

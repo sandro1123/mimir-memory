@@ -15,7 +15,7 @@ import json
 import time
 
 #: 游标载荷版本。变更载荷结构必须升版本（旧游标据此可判为不认识）。
-CURSOR_VERSION = 2
+CURSOR_VERSION = 3
 
 
 class CursorError(RuntimeError):
@@ -52,7 +52,8 @@ def _sign(secret: bytes, body: str) -> str:
 
 
 def mint_cursor(secret: bytes, *, scope: str, principal_id: str, offset: int,
-                issued_refs: list[str], ttl_seconds: int = 300) -> str:
+                issued_refs: list[str], egress_channel: str | None = None,
+                ttl_seconds: int = 300) -> str:
     """签发一个不透明游标。
 
     `issued_refs` 是**本次召回发放过的**条目标识；后续展开只允许引用
@@ -64,6 +65,7 @@ def mint_cursor(secret: bytes, *, scope: str, principal_id: str, offset: int,
         "principal_id": principal_id,
         "offset": int(offset),
         "issued_refs": list(issued_refs),
+        "egress_channel": egress_channel,
         "exp": int(time.time()) + int(ttl_seconds),
     }
     body = _b64e(json.dumps(payload, separators=(",", ":"),

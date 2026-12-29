@@ -353,6 +353,7 @@ class UnifiedSearchRequest:
     use_vector: bool = True
     use_fts: bool = True
     use_graph: bool = True
+    egress_channel: str | None = None
 
 
 class KnowledgeLayerSearch:
@@ -379,6 +380,14 @@ class KnowledgeLayerSearch:
                 is_admin=request.is_admin, roles=request.roles,
             ):
                 continue
+            if request.egress_channel is not None:
+                from .egress_guard import is_fact_allowed_for_egress
+                if not is_fact_allowed_for_egress(
+                    item, channel=request.egress_channel,
+                    principal=request.principal_id,
+                    caller_identity=request.principal_id,
+                ):
+                    continue
             score = self._local_score(item, tokens)
             if score <= 0:
                 continue
@@ -524,6 +533,9 @@ class UnifiedSearch:
                 limit=candidate_limit, candidate_limit=min(500, candidate_limit * 3),
                 roles=request.roles, is_admin=request.is_admin, domain=request.domain,
                 use_vector=request.use_vector, use_fts=request.use_fts, use_graph=request.use_graph,
+                use_egress_guard=request.egress_channel is not None,
+                egress_channel=request.egress_channel,
+                caller_identity=request.principal_id,
             ))
             rows = []
             for rank, item in enumerate(result["results"], 1):

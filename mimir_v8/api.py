@@ -43,6 +43,11 @@ from .core_memory import (
     RetireCoreMemory,
 )
 from .query import QueryKernel, QueryRequest
+from .egress_guard import (
+    DEFAULT_POLICY,
+    filter_facts_for_egress,
+    is_fact_allowed_for_egress,
+)
 from .review import ReviewQueue
 from .schema import (
     CreateFact,
@@ -87,7 +92,7 @@ class ServiceContext:
     wake: object | None = None  # ProactiveWake for /v13/wake
 
 
-class QueryBody(BaseModel):
+class BaseQueryBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=10_000)
     limit: int = Field(default=10, ge=1, le=100)
@@ -116,6 +121,13 @@ class QueryBody(BaseModel):
     #: conversation under a separate "pending" key, each marked
     #: status=pending / source=conversation. Off = response unchanged.
     include_pending: bool = False
+
+
+class QueryBody(BaseQueryBody):
+    # Both channel names are untrusted hints, never authorization.
+    channel: str | None = None
+    use_egress_guard: bool = False
+    egress_channel: str | None = None
 
 
 class ExpandBody(BaseModel):
@@ -162,6 +174,7 @@ class UpdateFactBody(BaseModel):
     valid_from: str | None = None
     valid_to: str | None = None
     decay_tier: str | None = None
+    egress_policy: str | None = None
     change_reason: str = "canonical fact updated through REST API"
     idempotency_key: str | None = None
 
@@ -512,26 +525,38 @@ class AuthFailureLimiter:
             self._failures.pop(ip, None)
 
 
-def _profile_section(connection, owner: str, fact_types: tuple,
-                     limit: int) -> list[dict]:
+def _profile_section(store: CanonicalStore, connection, owner: str,
+                     fact_types: tuple, limit: int, *,
+                     egress_channel: str | None = None,
+                     principal: str | None = None, is_admin: bool = False,
+                     roles: set[str] | None = None) -> list[dict]:
     """Assemble one /v12/profile section from the canonical facts table.
 
-    The view is owner-only (can_act_as gate at the route), so every fact
-    under this owner is readable by the caller by construction; shared
-    facts of other agents are never queried and owner_only ones cannot
-    leak because the WHERE clause pins owner_principal.
+    The target owner is scoped at the route; every hydrated row is still
+    checked against the caller's canonical ACL before applying egress policy.
     """
     placeholders = ",".join("?" for _ in fact_types)
     rows = connection.execute(
         f"""SELECT fact_id, content, summary, domain, fact_type,
-        confidence_score, recorded_at, updated_at
+        confidence_score, recorded_at, updated_at, sensitivity, egress_policy
         FROM facts WHERE owner_principal=? AND status='active'
         AND fact_type IN ({placeholders})
         ORDER BY updated_at DESC, recorded_at DESC, fact_id LIMIT ?""",
         (owner, *fact_types, limit),
     ).fetchall()
-    return [
-        {
+    from .egress_guard import is_fact_allowed_for_egress
+    result = []
+    for row in rows:
+        if not store.can_read(
+            row["fact_id"], principal or "", is_admin=is_admin, roles=roles or set(),
+        ):
+            continue
+        if egress_channel is not None and not is_fact_allowed_for_egress(
+            dict(row), channel=egress_channel, principal=principal,
+            caller_identity=principal,
+        ):
+            continue
+        result.append({
             "fact_id": row["fact_id"],
             "content": row["content"],
             "summary": row["summary"],
@@ -540,9 +565,8 @@ def _profile_section(connection, owner: str, fact_types: tuple,
             "confidence": row["confidence_score"],
             "recorded_at": row["recorded_at"],
             "updated_at": row["updated_at"],
-        }
-        for row in rows
-    ]
+        })
+    return result
 
 
 MAX_BODY_BYTES = 1_048_576
@@ -972,17 +996,17 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             for row in rows
         ]
 
-    def visible_stats(identity: Principal) -> dict:
+    def visible_stats(identity: Principal, channel: str | None = None) -> dict:
         with contextlib.closing(context.store.connect()) as connection:
             rows = connection.execute(
-                "SELECT fact_id, owner_principal, domain, fact_type, status FROM facts ORDER BY fact_id"
+                "SELECT fact_id, owner_principal, domain, fact_type, status, sensitivity, egress_policy FROM facts ORDER BY fact_id"
             ).fetchall()
         visible = [
             row for row in rows
             if row["status"] == "active" and context.store.can_read(
                 row["fact_id"], identity.principal_id,
                 is_admin=identity.is_admin, roles=set(identity.roles),
-            )
+            ) and (channel is None or is_fact_allowed_for_egress(dict(row), channel=channel))
         ]
         def grouped(key: str) -> dict[str, int]:
             result: dict[str, int] = {}
@@ -996,7 +1020,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             "by_type": grouped("fact_type"),
         }
 
-    def awareness_rows(identity: Principal, agent_id: str, hours: int | None, limit: int = 50) -> list[dict]:
+    def awareness_rows(identity: Principal, agent_id: str, hours: int | None,
+                       limit: int = 50, channel: str | None = None) -> list[dict]:
         if not identity.can_act_as(agent_id):
             raise AuthError("cannot act as another agent", 403, "owner_boundary")
         with contextlib.closing(context.store.connect()) as connection:
@@ -1020,6 +1045,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 is_admin=identity.is_admin, roles=set(identity.roles),
             ):
                 continue
+            if channel is not None and not is_fact_allowed_for_egress(dict(row), channel=channel):
+                continue
             visible.append({
                 "fact_id": row["fact_id"],
                 "summary": row["summary"],
@@ -1032,14 +1059,84 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 break
         return visible
 
+    def egress_policy():
+        return getattr(context.query, "egress_policy", DEFAULT_POLICY)
+
+    def resolve_egress_channel(identity: Principal, request: Request,
+                               *hints: str | None,
+                               opt_in: bool | None = None) -> str | None:
+        """Resolve the server ceiling; all request hints can only narrow it."""
+        params = request.query_params
+        query_opt_in = params.get("use_egress_guard", "").lower() == "true"
+        return egress_policy().resolve(
+            identity.principal_id,
+            *hints,
+            *params.getlist("channel"),
+            *params.getlist("egress_channel"),
+            opt_in=query_opt_in if opt_in is None else opt_in or query_opt_in,
+        )
+
+    def require_egress_visible(identity: Principal, fact: dict,
+                               channel: str | None) -> None:
+        if channel is not None and not is_fact_allowed_for_egress(
+            fact, channel=channel, principal=identity.principal_id,
+            caller_identity=identity.principal_id,
+        ):
+            # Same outward error as an ACL denial; do not reveal policy state.
+            raise AuthError("fact is not readable by this principal", 403, "acl_denied")
+
+    def fact_visible_to_caller(identity: Principal, fact_id: str,
+                               channel: str | None) -> bool:
+        try:
+            fact = context.store.get_fact(fact_id)
+        except NotFoundError:
+            return False
+        if not context.store.can_read(
+            fact_id, identity.principal_id, is_admin=identity.is_admin,
+            roles=set(identity.roles),
+        ):
+            return False
+        return channel is None or is_fact_allowed_for_egress(
+            fact, channel=channel, principal=identity.principal_id,
+            caller_identity=identity.principal_id,
+        )
+
+    def candidate_visible(row: dict, channel: str | None) -> bool:
+        return channel is None or is_fact_allowed_for_egress(
+            {"egress_policy": row.get("proposed_egress_policy"),
+             "sensitivity": row.get("proposed_sensitivity")},
+            channel=channel,
+        )
+
+    def candidate_id_visible(candidate_id: str, channel: str | None) -> bool:
+        if channel is None:
+            return True
+        with closing(context.store.connect()) as connection:
+            row = connection.execute(
+                "SELECT proposed_sensitivity, proposed_egress_policy FROM candidate_facts WHERE candidate_id=?",
+                (candidate_id,),
+            ).fetchone()
+        return bool(row) and candidate_visible(dict(row), channel)
+
     def execute_query(body: QueryBody, identity: Principal,
-                      *, include_trace: bool = False) -> dict:
+                      *, include_trace: bool = False,
+                      request: Request | None = None) -> dict:
         if body.depth not in ("standard", "deep"):
             raise HTTPException(422, "depth must be one of ('standard', 'deep')")
         if body.owner_principal and not identity.can_act_as(body.owner_principal):
             # Filtering by another owner is safe for shared facts, so do not treat it
             # as impersonation. Authorization still happens during canonical hydration.
             pass
+        if request is None:
+            channel = egress_policy().resolve(
+                identity.principal_id, body.channel, body.egress_channel,
+                opt_in=body.use_egress_guard,
+            )
+        else:
+            channel = resolve_egress_channel(
+                identity, request, body.channel, body.egress_channel,
+                opt_in=body.use_egress_guard,
+            )
         result = context.query.search(QueryRequest(
             text=body.text,
             principal_id=identity.principal_id,
@@ -1059,6 +1156,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             include_trace=include_trace,
             detail=body.detail,
             include_superseded=body.include_superseded,
+            use_egress_guard=channel is not None,
+            egress_channel=channel,
+            caller_identity=identity.principal_id if channel is not None else None,
         ))
         if body.include_pending:
             from .pending_recall import search_pending
@@ -1066,7 +1166,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 context.store, body.text, principal_id=identity.principal_id,
                 is_admin=identity.is_admin, limit=body.limit,
                 owner_principal=body.owner_principal, domain=body.domain,
-                fact_type=body.fact_type,
+                fact_type=body.fact_type, channel=channel,
             )
         try:
             context.store.write_audit(
@@ -1122,10 +1222,14 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             )
 
     # ---- v15.0 Bootstrap: zero-config agent onboarding -----------------
-    def _bootstrap_payload(identity: Principal) -> dict:
+    def _bootstrap_payload(identity: Principal, request: Request) -> dict:
+        params = request.query_params
+        channel = egress_policy().resolve(
+            identity.principal_id, *params.getlist("channel"), *params.getlist("egress_channel"),
+        )
         with contextlib.closing(context.store.connect()) as conn:
             rows = conn.execute(
-                """SELECT fact_id, content, summary, domain, fact_type, status
+                """SELECT fact_id, content, summary, domain, fact_type, status, sensitivity, egress_policy
                 FROM facts WHERE status='active' ORDER BY fact_id"""
             ).fetchall()
 
@@ -1138,6 +1242,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 is_admin=identity.is_admin, roles=set(identity.roles),
             )
         ]
+
+        if channel is not None:
+            visible = filter_facts_for_egress(visible, channel=channel, principal=identity.principal_id)
 
         iron_rules = [
             {"fact_id": row["fact_id"], "content": row["content"], "summary": row["summary"]}
@@ -1161,14 +1268,14 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
 
     @app.get("/v15/bootstrap")
     @app.get("/bootstrap")
-    def bootstrap_handshake(identity: Principal = Depends(scoped("read"))):
+    def bootstrap_handshake(request: Request, identity: Principal = Depends(scoped("read"))):
         """1.5.0 新 Agent 自举握手协议：返回精简世界观，消除失忆症。"""
-        return _bootstrap_payload(identity)
+        return _bootstrap_payload(identity, request)
 
     @app.get("/v8/hooks/session-start")
-    def session_start_hook(identity: Principal = Depends(scoped("read"))):
+    def session_start_hook(request: Request, identity: Principal = Depends(scoped("read"))):
         """SessionStart hook (#34 A-tier): identity-scoped bootstrap payload."""
-        return _bootstrap_payload(identity)
+        return _bootstrap_payload(identity, request)
 
     @app.get("/v8/hooks/adapters")
     def list_hook_adapters(identity: Principal = Depends(scoped("read"))):
@@ -1259,6 +1366,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
 
     @app.post("/v16/brief/generate")
     def brief_generate(
+        request: Request,
         body: BriefGenerateBody,
         identity: Principal = Depends(scoped("write")),
     ):
@@ -1280,6 +1388,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         ]
         result = svc.publish(items, actor_principal=identity.principal_id)
         brief = context.store.get_fact(result["brief_fact_id"])
+        require_egress_visible(
+            identity, brief, resolve_egress_channel(identity, request)
+        )
         return {
             "brief_fact_id": result["brief_fact_id"],
             "brief_markdown": brief["content"] if brief else "",
@@ -1289,6 +1400,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     # ---- v13.0 TKG: temporal knowledge graph ---------------------------
     @app.get("/v13/graph/history")
     def graph_history(
+        request: Request,
         entity_id: str = Query(min_length=1),
         at_timestamp: str | None = Query(default=None),
         identity: Principal = Depends(scoped("read")),
@@ -1297,22 +1409,21 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             raise HTTPException(503, "graph projector is not configured")
         if at_timestamp is not None and not _valid_iso_timestamp(at_timestamp):
             raise HTTPException(422, "at_timestamp must be an ISO-8601 string")
+        channel = resolve_egress_channel(identity, request)
         edges = context.graph.history(entity_id, at_timestamp=at_timestamp)
-
-        def _readable(fact_id: str) -> bool:
-            return context.store.can_access(
-                fact_id, identity.principal_id, "read",
-                is_admin=identity.is_admin, roles=set(identity.roles),
-            )
-
-        # Issue #95: an edge is shown only if the caller may read its source
-        # fact and, for fact targets, the target fact. Denied and nonexistent
-        # entities both come back as an empty list (no existence probe).
-        edges = [
-            e for e in edges
-            if _readable(e["source_fact_id"])
-            and (e["target_type"] != "fact" or _readable(e["target_id"]))
-        ]
+        filtered_edges = []
+        for edge in edges:
+            fact_ids = [edge["source_fact_id"]]
+            if edge.get("target_type") == "fact": fact_ids.append(edge["target_id"])
+            allowed = True
+            for fact_id in fact_ids:
+                try: fact = context.store.get_fact(fact_id)
+                except NotFoundError:
+                    allowed = False; break
+                if not context.store.can_access(fact_id, identity.principal_id, "read", is_admin=identity.is_admin, roles=set(identity.roles)) or (channel is not None and not is_fact_allowed_for_egress(fact, channel=channel, principal=identity.principal_id, caller_identity=identity.principal_id)):
+                    allowed = False; break
+            if allowed: filtered_edges.append(edge)
+        edges = filtered_edges
         return {
             "entity_id": entity_id,
             "at_timestamp": at_timestamp,
@@ -1322,17 +1433,26 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     # ---- v13.0-3 proactive wake: intent-driven pre-push ----------------
     @app.post("/v13/wake")
     def proactive_wake(
+        request: Request,
         body: WakeBody,
         identity: Principal = Depends(scoped("read")),
     ):
         if context.wake is None:
             raise HTTPException(503, "proactive wake is not configured")
-        return context.wake.wake(
+        result = context.wake.wake(
             body.text,
             principal_id=identity.principal_id,
             is_admin=identity.is_admin,
             roles=set(identity.roles or []),
         )
+        channel = resolve_egress_channel(identity, request)
+        if channel is not None:
+            for bucket in ("iron_rules", "user_prefs", "patterns"):
+                result[bucket] = [
+                    item for item in result[bucket]
+                    if fact_visible_to_caller(identity, item["fact_id"], channel)
+                ]
+        return result
 
     # ---- v13.0 blackboard: shared working memory -----------------------
     def require_blackboard() -> BlackboardService:
@@ -1376,11 +1496,16 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     @app.get("/v13/blackboard/boards/{board_id}/entries")
     def blackboard_list_entries(
         board_id: str,
+        request: Request,
         after_seq: int = Query(default=0, ge=0),
         identity: Principal = Depends(scoped("read")),
         service: BlackboardService = Depends(require_blackboard),
     ):
         entries = service.list_entries(board_id, actor_principal=identity.principal_id)
+        channel = resolve_egress_channel(identity, request)
+        if channel not in (None, "local_offline"):
+            # Blackboard content has no per-entry egress metadata.
+            entries = []
         if after_seq:
             entries = [e for e in entries if e["seq"] > after_seq]
         return {"board_id": board_id, "entries": entries}
@@ -1478,9 +1603,10 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return {"projectors": projector_status(), "event_head": context.store.event_head()}
 
     @app.post("/v8/query")
-    def query_v8(body: QueryBody, identity: Principal = Depends(scoped("read")),
+    def query_v8(body: QueryBody, request: Request,
+                 identity: Principal = Depends(scoped("read")),
                  trace: bool = Query(default=False)):
-        return execute_query(body, identity, include_trace=trace)
+        return execute_query(body, identity, include_trace=trace, request=request)
 
     @app.post("/v8/query/expand")
     def query_expand(body: ExpandBody,
@@ -1503,8 +1629,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
 
     @app.get("/v8/facts/{fact_id}/timeline")
     def fact_timeline(
-        fact_id: str,
         request: Request,
+        fact_id: str,
         before: int = Query(default=5, ge=0, le=50),
         after: int = Query(default=5, ge=0, le=50),
         identity: Principal = Depends(scoped("read")),
@@ -1523,30 +1649,33 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             equalize_missing_fact(identity, fact_id, "read")
             raise NotFoundError("resource not found") from exc
         require_readable_fact(request, identity, fact, require_owner=True)
-        try:
-            timeline = context.store.fact_timeline(fact_id, before=before, after=after)
-        except NotFoundError as exc:
-            raise NotFoundError("resource not found") from exc
-        timeline["events"] = [
-            event for event in timeline["events"]
-            if event["aggregate_id"] == fact_id
-            or context.store.can_access(
-                event["aggregate_id"], identity.principal_id, "read",
-                is_admin=identity.is_admin, roles=set(identity.roles),
-            )
-        ]
+        channel = resolve_egress_channel(identity, request)
+        require_egress_visible(identity, fact, channel)
+        try: timeline = context.store.fact_timeline(fact_id, before=before, after=after)
+        except NotFoundError as exc: raise NotFoundError("resource not found") from exc
+        visible_events = []
+        for event in timeline["events"]:
+            try: event_fact = context.store.get_fact(event["aggregate_id"])
+            except NotFoundError: continue
+            if not context.store.can_access(event["aggregate_id"], identity.principal_id, "read", is_admin=identity.is_admin, roles=set(identity.roles)): continue
+            if channel is not None and not is_fact_allowed_for_egress(event_fact, channel=channel, principal=identity.principal_id, caller_identity=identity.principal_id): continue
+            visible_events.append(event)
+        timeline["events"] = visible_events
         return timeline
 
     @app.get("/v8/memories/recent")
     def memories_recent(
+        request: Request,
         limit: int = Query(default=10, ge=1, le=100),
         owner_principal: str | None = Query(default=None),
         identity: Principal = Depends(scoped("read")),
     ):
-        rows = _recent_memories(context, identity, limit, owner_principal)
+        channel = resolve_egress_channel(identity, request)
+        rows = _recent_memories(context, identity, limit, owner_principal, channel)
         return {"limit": limit, "total": len(rows), "results": rows, "channels": {"facts": True}}
 
-    def _recent_memories(context, identity, limit, owner_principal) -> list[dict]:
+    def _recent_memories(context, identity, limit, owner_principal,
+                         channel: str | None = None) -> list[dict]:
         with closing(context.store.connect()) as connection:
             params: list[str] = []
             where = "status='active'"
@@ -1555,7 +1684,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 params.append(owner_principal)
             rows = connection.execute(
                 f"SELECT fact_id, content, summary, domain, fact_type, recorded_at, "
-                f"updated_at, confidence_score FROM facts WHERE {where} "
+                f"updated_at, confidence_score, sensitivity, egress_policy FROM facts WHERE {where} "
                 f"ORDER BY updated_at DESC, recorded_at DESC LIMIT ?",
                 (*params, max(limit, 200)),
             ).fetchall()
@@ -1566,6 +1695,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 fact["fact_id"], identity.principal_id,
                 is_admin=identity.is_admin, roles=roles,
             ):
+                continue
+            if channel is not None and not is_fact_allowed_for_egress(dict(fact), channel=channel):
                 continue
             result.append({
                 "fact_id": fact["fact_id"],
@@ -1582,16 +1713,14 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return result
 
     @app.get("/v8/facts/{fact_id}")
-    def get_fact(
-        fact_id: str, request: Request,
-        identity: Principal = Depends(scoped("read")),
-    ):
-        try:
-            fact = context.store.get_fact(fact_id)
+    def get_fact(request: Request, fact_id: str,
+                 identity: Principal = Depends(scoped("read"))):
+        try: fact = context.store.get_fact(fact_id)
         except NotFoundError as exc:
             equalize_missing_fact(identity, fact_id, "read")
             raise NotFoundError("resource not found") from exc
         require_readable_fact(request, identity, fact)
+        require_egress_visible(identity, fact, resolve_egress_channel(identity, request))
         return fact
 
     @app.post("/v8/facts/verify")
@@ -1704,6 +1833,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     @app.patch("/v8/facts/{fact_id}")
     def update_fact(fact_id: str, body: UpdateFactBody, request: Request,
                     identity: Principal = Depends(scoped("write"))):
+        if body.egress_policy is not None and not identity.is_admin:
+            raise AuthError("egress policy updates require admin", 403, "forbidden")
         load_fact_for(request, identity, fact_id, "write")
         return context.store.update_fact(
             UpdateFact(fact_id=fact_id, **body.model_dump()),
@@ -1873,9 +2004,10 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return context.learning.correct(**body.model_dump(), actor_principal=identity.principal_id)
 
     @app.get("/v8/learning/candidates")
-    def learning_candidates(status: str | None = None, limit: int = Query(default=50, ge=1, le=200), identity: Principal = Depends(scoped("review"))):
+    def learning_candidates(request: Request, status: str | None = None, limit: int = Query(default=50, ge=1, le=200), identity: Principal = Depends(scoped("review"))):
+        channel = resolve_egress_channel(identity, request)
         with contextlib.closing(context.store.connect()) as connection:
-            query = "SELECT candidate_id,status,summary,proposed_owner_principal,proposed_domain,proposed_fact_type,confidence_score,created_at,updated_at FROM candidate_facts"
+            query = "SELECT candidate_id,status,summary,proposed_owner_principal,proposed_domain,proposed_fact_type,proposed_sensitivity,proposed_egress_policy,confidence_score,created_at,updated_at FROM candidate_facts"
             params = []
             if status:
                 query += " WHERE status=?"
@@ -1883,7 +2015,11 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             query += " ORDER BY updated_at DESC, candidate_id LIMIT ?"
             params.append(limit)
             rows = [dict(row) for row in connection.execute(query, params).fetchall()]
-        visible = [row for row in rows if identity.is_admin or identity.can_act_as(row["proposed_owner_principal"])]
+        visible = [
+            row for row in rows
+            if (identity.is_admin or identity.can_act_as(row["proposed_owner_principal"]))
+            and candidate_visible(row, channel)
+        ]
         return {"candidates": visible, "count": len(visible)}
 
     @app.post("/v8/learning/feedback", status_code=201)
@@ -2011,6 +2147,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     @app.get("/v8/learning/candidates/pending")
     @app.get("/v8/candidates/pending")
     def pending_review_queue(
+        request: Request,
         owner: str | None = None,
         domain: str | None = None,
         risk: str | None = None,
@@ -2022,19 +2159,21 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         生产实测曾有 12 条 human_review 积压因只查 review_required 而完全
         隐形。owner 作用域沿用与其他候选端点一致的边界。
         """
+        channel = resolve_egress_channel(identity, request)
         queue = ReviewQueue(context.store)
         items = queue.list_pending(
             owner=owner or identity.principal_id,
             domain=domain, risk=risk, limit=limit)
         visible = [i for i in items
-                   if identity.is_admin or identity.can_act_as(i.proposed_owner)]
+                   if (identity.is_admin or identity.can_act_as(i.proposed_owner))
+                   and candidate_id_visible(i.candidate_id, channel)]
         return {
             "items": [asdict(i) for i in visible],
             "count": len(visible),
         }
 
     @app.get("/v8/learning/candidates/{candidate_id}/pending")
-    def pending_review_detail(candidate_id: str,
+    def pending_review_detail(request: Request, candidate_id: str,
                               identity: Principal = Depends(scoped("review"))):
         """单条待审详情（含**全文**）。列表是 200 字截断，拍板必须看全文。"""
         queue = ReviewQueue(context.store)
@@ -2043,6 +2182,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             raise NotFoundError(candidate_id)
         if not identity.can_act_as(detail["proposed_owner"]):
             raise AuthError("cannot review another principal's candidate", 403, "owner_boundary")
+        if not candidate_id_visible(candidate_id, resolve_egress_channel(identity, request)):
+            raise NotFoundError(candidate_id)
         return detail
 
     @app.post("/v8/learning/candidates/{candidate_id}/review")
@@ -2068,7 +2209,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         )
 
     @app.get("/v8/core-memory/{agent_id}/inject")
-    def core_memory_inject(agent_id: str, max_chars: int = Query(default=2000, ge=64, le=20_000),
+    def core_memory_inject(request: Request, agent_id: str,
+                           max_chars: int = Query(default=2000, ge=64, le=20_000),
                            identity: Principal = Depends(scoped("read"))):
         if not identity.can_act_as(agent_id):
             raise AuthError("CoreMemory is owner-only", 403, "owner_boundary")
@@ -2076,7 +2218,11 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             raise HTTPException(503, "CoreMemory projection is not configured")
         return {
             "agent_id": agent_id,
-            "injection_text": context.core_memory.injection_text(agent_id, max_chars),
+            "injection_text": context.core_memory.injection_text(
+                agent_id, max_chars, resolve_egress_channel(identity, request),
+                principal_id=identity.principal_id, is_admin=identity.is_admin,
+                roles=identity.roles,
+            ),
         }
 
     @app.post("/v8/core-memory/promotions", status_code=201)
@@ -2101,12 +2247,13 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
 
     @app.post("/v9/search-preview")
     def search_v9_preview(
+        request: Request,
         body: UnifiedSearchBody,
         identity: Principal = Depends(scoped("read")),
     ):
         if context.unified_search is None:
             raise HTTPException(503, "unified search is not configured")
-        return context.unified_search.search(UnifiedSearchRequest(
+        result = context.unified_search.search(UnifiedSearchRequest(
             text=body.text,
             principal_id=identity.principal_id,
             limit=body.limit,
@@ -2117,7 +2264,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             use_vector=body.use_vector,
             use_fts=body.use_fts,
             use_graph=body.use_graph,
+            egress_channel=resolve_egress_channel(identity, request),
         ))
+        return result
 
     @app.post("/v9/knowledge/items", status_code=201)
     def create_knowledge_item(
@@ -2142,13 +2291,14 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
 
     @app.get("/v9/knowledge/items/{item_id}")
     def get_knowledge_item(
+        request: Request,
         item_id: str,
         identity: Principal = Depends(scoped("read")),
     ):
         if context.knowledge is None:
             raise HTTPException(503, "knowledge service is not configured")
         try:
-            return context.knowledge.get_item(
+            item = context.knowledge.get_item(
                 item_id,
                 identity.principal_id,
                 is_admin=identity.is_admin,
@@ -2156,6 +2306,13 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             )
         except PermissionError as exc:
             raise AuthError("knowledge item is not readable", 403, "acl_denied") from exc
+        channel = resolve_egress_channel(identity, request)
+        if channel is not None and not is_fact_allowed_for_egress(
+            item, channel=channel, principal=identity.principal_id,
+            caller_identity=identity.principal_id,
+        ):
+            raise AuthError("knowledge item is not readable", 403, "acl_denied")
+        return item
 
     @app.post("/v9/knowledge/feedback", status_code=201)
     def submit_knowledge_feedback(
@@ -2194,7 +2351,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         }
 
     @app.get("/v10/opinions")
-    def list_opinions(owner: str | None = None, limit: int = Query(default=50, ge=1, le=200),
+    def list_opinions(request: Request, owner: str | None = None,
+                      limit: int = Query(default=50, ge=1, le=200),
                       identity: Principal = Depends(scoped("read"))):
         with contextlib.closing(context.store.connect()) as conn:
             query = "SELECT * FROM opinions"
@@ -2205,16 +2363,27 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             query += " ORDER BY confidence DESC, updated_at DESC LIMIT ?"
             params.append(limit)
             rows = [dict(r) for r in conn.execute(query, params).fetchall()]
-        visible = [r for r in rows if identity.is_admin or identity.can_act_as(r["owner_principal"])]
+        channel = resolve_egress_channel(identity, request)
+        visible = [
+            row for row in rows
+            if (identity.is_admin or identity.can_act_as(row["owner_principal"]))
+            and fact_visible_to_caller(identity, row["fact_id"], channel)
+        ]
         return {"opinions": visible, "count": len(visible)}
 
     @app.get("/v10/opinions/{fact_id}")
-    def get_opinion(fact_id: str, identity: Principal = Depends(scoped("read"))):
+    def get_opinion(request: Request, fact_id: str,
+                    identity: Principal = Depends(scoped("read"))):
         with contextlib.closing(context.store.connect()) as conn:
             rows = [dict(r) for r in conn.execute(
                 "SELECT * FROM opinions WHERE fact_id=? ORDER BY confidence DESC", (fact_id,)
             ).fetchall()]
-        visible = [r for r in rows if identity.is_admin or identity.can_act_as(r["owner_principal"])]
+        channel = resolve_egress_channel(identity, request)
+        visible = [
+            row for row in rows
+            if (identity.is_admin or identity.can_act_as(row["owner_principal"]))
+            and fact_visible_to_caller(identity, fact_id, channel)
+        ]
         return {"opinions": visible, "count": len(visible)}
 
     @app.post("/v10/opinions", status_code=201)
@@ -2230,7 +2399,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return result
 
     @app.get("/v10/observations")
-    def list_observations(owner: str | None = None, limit: int = Query(default=20, ge=1, le=100),
+    def list_observations(request: Request, owner: str | None = None,
+                          limit: int = Query(default=20, ge=1, le=100),
                           identity: Principal = Depends(scoped("read"))):
         with contextlib.closing(context.store.connect()) as conn:
             query = "SELECT * FROM observations WHERE stale=0"
@@ -2241,7 +2411,28 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             query += " ORDER BY confidence DESC, updated_at DESC LIMIT ?"
             params.append(limit)
             rows = [dict(r) for r in conn.execute(query, params).fetchall()]
-        visible = [r for r in rows if identity.is_admin or identity.can_act_as(r["owner_principal"])]
+        channel = resolve_egress_channel(identity, request)
+        visible = []
+        for row in rows:
+            if not (identity.is_admin or identity.can_act_as(row["owner_principal"])):
+                continue
+            try:
+                opinion_ids = json.loads(row["supporting_opinion_ids"])
+            except (TypeError, ValueError):
+                continue
+            if not opinion_ids:
+                continue
+            placeholders = ",".join("?" for _ in opinion_ids)
+            with contextlib.closing(context.store.connect()) as conn:
+                supporting = conn.execute(
+                    f"SELECT fact_id FROM opinions WHERE opinion_id IN ({placeholders})",
+                    opinion_ids,
+                ).fetchall()
+            if len(supporting) != len(set(opinion_ids)):
+                continue
+            if all(fact_visible_to_caller(identity, item["fact_id"], channel)
+                   for item in supporting):
+                visible.append(row)
         return {"observations": visible, "count": len(visible)}
 
     @app.post("/v10/observations/consolidate", status_code=201)
@@ -2317,7 +2508,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 "supporting_facts": insights, "related_opinions": len(opinions)}
 
     @app.post("/v10/federation/{peer_hierarchy:path}")
-    def federation(peer_hierarchy: str, body: dict | None = None,
+    def federation(request: Request, peer_hierarchy: str, body: dict | None = None,
                    identity: Principal = Depends(scoped("read"))):
         """联邦查询 — cross-principal shared search scoped by hierarchy, ACL enforced."""
         summary = None
@@ -2330,7 +2521,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 if owners:
                     placeholders = ",".join("?" for _ in owners)
                     rows = conn.execute(
-                        f"SELECT fact_id, content, summary, domain, owner_principal, confidence_score "
+                        f"SELECT fact_id, content, summary, domain, owner_principal, confidence_score, sensitivity, egress_policy "
                         f"FROM facts WHERE status='active' AND owner_principal IN ({placeholders}) "
                         f"ORDER BY updated_at DESC LIMIT ?", (*owners, FEDERATION_SCAN_LIMIT),
                     ).fetchall()
@@ -2339,21 +2530,23 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                     if real_peers:
                         placeholders = ",".join("?" for _ in real_peers)
                         rows = conn.execute(
-                            f"SELECT fact_id, content, summary, domain, owner_principal, confidence_score "
+                            f"SELECT fact_id, content, summary, domain, owner_principal, confidence_score, sensitivity, egress_policy "
                             f"FROM facts WHERE status='active' AND owner_principal IN ({placeholders}) "
                             f"ORDER BY updated_at DESC LIMIT ?", (*real_peers, FEDERATION_SCAN_LIMIT),
                         ).fetchall()
                 else:
                     rows = conn.execute(
-                        "SELECT fact_id, content, summary, domain, owner_principal, confidence_score "
+                        "SELECT fact_id, content, summary, domain, owner_principal, confidence_score, sensitivity, egress_policy "
                         "FROM facts WHERE status='active' ORDER BY updated_at DESC LIMIT ?",
                         (FEDERATION_SCAN_LIMIT,),
                     ).fetchall()
             rows = [dict(r) for r in rows]
+            channel = resolve_egress_channel(identity, request)
             rows = [
                 dict(r) for r in rows
                 if context.store.can_read(r["fact_id"], identity.principal_id,
                                           is_admin=identity.is_admin, roles=set(identity.roles))
+                and (channel is None or is_fact_allowed_for_egress(dict(r), channel=channel))
             ][:FEDERATION_RESULT_LIMIT]
             total = len(rows)
             summary = f"Federated {len(rows)} active fact(s) across {len(peers) or 'all'} peer scope(s)."
@@ -2363,6 +2556,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                     payload={"peers": peers, "hits": total},
                 )
         except Exception:  # noqa: BLE001
+            # #98: report the failure, and never return rows the ACL pass
+            # did not finish filtering.
+            logging.getLogger(__name__).exception("federation query failed")
             # #98: report the failure, and never return rows the ACL pass
             # did not finish filtering.
             logging.getLogger(__name__).exception("federation query failed")
@@ -2402,7 +2598,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 "mermaid": block.mermaid_line}
 
     @app.get("/v11/symbolic/canvas")
-    def symbolic_canvas(session_key: str,
+    def symbolic_canvas(request: Request, session_key: str,
                         identity: Principal = Depends(scoped("read"))):
         """Return the Mermaid canvas for a session (drill-down map)."""
         from .symbolic_memory import SymbolicMemoryService
@@ -2411,12 +2607,18 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         visible_blocks = [b for b in blocks if not b.get("owner_principal") or identity.is_admin or identity.can_act_as(b.get("owner_principal"))]
         if blocks and not visible_blocks and not identity.is_admin:
             raise AuthError("access denied to session blocks", 403, "owner_boundary")
-        mermaid = svc.get_canvas(session_key)
+        channel = resolve_egress_channel(identity, request)
+        if channel is not None and channel != "local_offline":
+            # Symbolic blocks lack per-fact egress metadata; fail closed externally.
+            visible_blocks = []
+            mermaid = ""
+        else:
+            mermaid = svc.get_canvas(session_key)
         return {"status": "ok", "session_key": session_key,
                 "mermaid": mermaid, "blocks": visible_blocks}
 
     @app.get("/v11/symbolic/{node_id}")
-    def symbolic_recall(node_id: str,
+    def symbolic_recall(request: Request, node_id: str,
                         identity: Principal = Depends(scoped("read"))):
         """Recall the full raw text for a symbol node_id."""
         from .symbolic_memory import SymbolicMemoryService
@@ -2427,6 +2629,9 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         owner = block.get("owner_principal")
         if owner and not identity.is_admin and not identity.can_act_as(owner):
             raise AuthError("access denied to symbol node", 403, "owner_boundary")
+        channel = resolve_egress_channel(identity, request)
+        if channel is not None and channel != "local_offline":
+            raise HTTPException(404, "symbol node not found")
         return {"status": "ok", "node_id": node_id,
                 "raw_text": block.get("raw_text"), "summary": block.get("summary"),
                 "block_type": block.get("block_type")}
@@ -2499,27 +2704,19 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         return svc.detect(threshold=threshold, actor_principal=identity.principal_id)
 
     @app.get("/v12/conflicts")
-    def conflict_list(status: str = "open", limit: int = 50,
+    def conflict_list(request: Request, status: str = "open", limit: int = 50,
                       identity: Principal = Depends(scoped("read"))):
         """List conflict resolutions by status."""
         from .conflict import ConflictService
         svc = ConflictService(context.store)
-
+        channel = resolve_egress_channel(identity, request)
         def _can_read(fact_id: str) -> bool:
-            return context.store.can_access(
-                fact_id, identity.principal_id, "read",
-                is_admin=identity.is_admin, roles=set(identity.roles),
-            )
-
-        # Issue #94: only conflicts whose both facts the caller may read.
+            return fact_visible_to_caller(identity, fact_id, channel)
         return {"status": "ok", "conflicts": svc.list(
             status=status, limit=limit, can_read=_can_read)}
 
     def _require_conflict_write(conflict_id: str, identity: Principal) -> None:
-        """Issue #94 (same family): resolve/dismiss mutate both facts' fate, so
-        the caller needs write on BOTH. A denied caller gets exactly the
-        response of an unknown conflict -- no fact ids, no state leak."""
-        from contextlib import closing
+        """Require write access to both facts without revealing their ids."""
         with closing(context.store.connect()) as connection:
             row = connection.execute(
                 "SELECT fact_id_a, fact_id_b FROM conflict_resolutions WHERE conflict_id=?",
@@ -2527,10 +2724,10 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             ).fetchone()
         allowed = row is not None and all(
             context.store.can_access(
-                fid, identity.principal_id, "write",
+                fact_id, identity.principal_id, "write",
                 is_admin=identity.is_admin, roles=set(identity.roles),
             )
-            for fid in (row["fact_id_a"], row["fact_id_b"])
+            for fact_id in (row["fact_id_a"], row["fact_id_b"])
         )
         if not allowed:
             raise HTTPException(409, f"unknown conflict: {conflict_id}")
@@ -2580,15 +2777,25 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             raise HTTPException(422, str(exc)) from exc
 
     @app.get("/v12/crystals")
-    def crystal_list(status: str = "candidate", limit: int = 50,
+    def crystal_list(request: Request, status: str = "candidate", limit: int = 50,
                      identity: Principal = Depends(scoped("read"))):
         """List crystallization candidates by status."""
         from .crystallize import CrystalService
         svc = CrystalService(context.store)
         try:
-            rows = svc.list(status=status, limit=limit)
-            return {"status": "ok",
-                    "candidates": [] if _is_isolated_caller(identity) else rows}
+            candidates = svc.list(status=status, limit=limit)
+            channel = resolve_egress_channel(identity, request)
+            if _is_isolated_caller(identity):
+                candidates = []
+            elif channel is not None:
+                candidates = [
+                    candidate for candidate in candidates
+                    if candidate.get("sample_ids") and all(
+                        fact_visible_to_caller(identity, fid, channel)
+                        for fid in candidate["sample_ids"]
+                    )
+                ]
+            return {"status": "ok", "candidates": candidates}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -2653,9 +2860,14 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/v14/skills/candidates")
-    def autoskill_candidates(identity: Principal = Depends(scoped("read"))):
-        """List topics that cleared the competence threshold."""
+    def autoskill_candidates(request: Request,
+                             identity: Principal = Depends(scoped("read"))):
+        """List local-only topics that cleared the competence threshold."""
         from .autoskill import AutoSkillService
+        channel = resolve_egress_channel(identity, request)
+        if channel is not None:
+            # The trace-derived candidate has no per-item egress metadata.
+            return {"status": "ok", "candidates": []}
         svc = AutoSkillService(context.store)
         return {"status": "ok",
                 "candidates": ([] if _is_isolated_caller(identity)
@@ -2678,7 +2890,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             raise HTTPException(409, str(exc)) from exc
 
     @app.post("/v14/projection")
-    def cross_model_projection(body: dict,
+    def cross_model_projection(request: Request, body: dict,
                                identity: Principal = Depends(scoped("read"))):
         """Project one retrieval onto a model tier's injection blocks.
 
@@ -2704,12 +2916,16 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         if limit < 1:
             raise HTTPException(422, "limit must be >= 1")
         try:
+            channel = resolve_egress_channel(identity, request)
             result = context.query.search(QueryRequest(
                 text=text,
                 principal_id=identity.principal_id,
                 limit=limit,
                 roles=tuple(identity.roles),
                 is_admin=identity.is_admin,
+                use_egress_guard=channel is not None,
+                egress_channel=channel,
+                caller_identity=identity.principal_id,
             ))
             projection = project_context(result.get("results") or [], tier)
         except ProjectionError as exc:
@@ -2750,29 +2966,37 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/v12/facts/{fact_id}/assets")
-    def fact_asset_list(fact_id: str,
+    def fact_asset_list(request: Request, fact_id: str,
                         identity: Principal = Depends(scoped("read"))):
         """List multi-modal assets attached to a fact."""
         from .multimodal import MultiModalService, asset_to_context
-        svc = MultiModalService(context.store)
-        # Issue #96: a caller who cannot read the fact sees an empty list, the
-        # same answer as for an unknown fact (no existence or ref disclosure).
+        try:
+            fact = context.store.get_fact(fact_id)
+        except NotFoundError:
+            return {"status": "ok", "fact_id": fact_id, "assets": []}
+        channel = resolve_egress_channel(identity, request)
+        # Preserve 1.11's existence-hiding contract for asset lists.
         if not context.store.can_access(
             fact_id, identity.principal_id, "read",
             is_admin=identity.is_admin, roles=set(identity.roles),
-        ):
+        ) or (channel is not None and not is_fact_allowed_for_egress(
+            fact, channel=channel, principal=identity.principal_id,
+            caller_identity=identity.principal_id,
+        )):
             return {"status": "ok", "fact_id": fact_id, "assets": []}
+        svc = MultiModalService(context.store)
         return {"status": "ok", "fact_id": fact_id,
                 "assets": asset_to_context(svc.list(fact_id))}
 
     @app.post("/v12/search/trace")
-    def search_trace(body: QueryBody,
+    def search_trace(request: Request, body: BaseQueryBody,
                      dedup_threshold: float = 0.8,
                      identity: Principal = Depends(scoped("read"))):
         """v12 recall funnel trace: candidate pool → gate → Jaccard dedup →
         Chronos decay → top-K, with per-stage timing/hits/decay factors."""
         if not (0.0 < dedup_threshold <= 1.0):
             raise HTTPException(422, "dedup_threshold must be in (0.0, 1.0]")
+        channel = resolve_egress_channel(identity, request)
         result = context.query.trace(QueryRequest(
             text=body.text,
             principal_id=identity.principal_id,
@@ -2789,11 +3013,15 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             include_provisional=body.include_provisional,
             use_anchor=body.use_anchor,
             depth=body.depth,
+            use_egress_guard=channel is not None,
+            egress_channel=channel,
+            caller_identity=identity.principal_id,
         ), dedup_threshold=dedup_threshold)
         return {"status": "ok", **result}
 
     @app.get("/v12/profile")
     def unified_profile(
+        request: Request,
         agent_id: str = Query(min_length=1, max_length=128),
         dynamic_context_limit: int = Query(default=20, ge=1, le=100),
         identity: Principal = Depends(scoped("read")),
@@ -2810,17 +3038,24 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
         """
         if not identity.can_act_as(agent_id):
             raise AuthError("profile view is owner-only", 403, "owner_boundary")
+        channel = resolve_egress_channel(identity, request)
         with closing(context.store.connect()) as connection:
             iron_rows = _profile_section(
-                connection, agent_id, ("iron_rule",), limit=100)
+                context.store, connection, agent_id, ("iron_rule",), limit=100,
+                egress_channel=channel, principal=identity.principal_id,
+                is_admin=identity.is_admin, roles=set(identity.roles))
             pref_rows = _profile_section(
-                connection, agent_id, ("user_pref",), limit=100)
+                context.store, connection, agent_id, ("user_pref",), limit=100,
+                egress_channel=channel, principal=identity.principal_id,
+                is_admin=identity.is_admin, roles=set(identity.roles))
             other_types = (
                 "project_config", "event", "pattern", "ephemeral",
                 "learning", "reference",
             )
             ctx_rows = _profile_section(
-                connection, agent_id, other_types, limit=dynamic_context_limit)
+                context.store, connection, agent_id, other_types, limit=dynamic_context_limit,
+                egress_channel=channel, principal=identity.principal_id,
+                is_admin=identity.is_admin, roles=set(identity.roles))
         return {
             "agent_id": agent_id,
             "iron_rules": iron_rows,
@@ -2851,17 +3086,20 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
                 "cross_agent_used": False, "compatibility": "v7-on-v8"}
 
     @app.get("/stats")
-    def stats_v7(identity: Principal = Depends(scoped("read"))):
-        return {**visible_stats(identity), "compatibility": "v7-on-v8"}
+    def stats_v7(request: Request, identity: Principal = Depends(scoped("read"))):
+        channel = resolve_egress_channel(identity, request)
+        return {**visible_stats(identity, channel), "compatibility": "v7-on-v8"}
 
     @app.get("/awareness")
     def awareness_v7(
+        request: Request,
         agent: str | None = None,
         hours: int | None = Query(default=None, ge=1, le=24 * 365),
         identity: Principal = Depends(scoped("read")),
     ):
         agent_id = agent or identity.principal_id
-        updates = awareness_rows(identity, agent_id, hours)
+        updates = awareness_rows(identity, agent_id, hours,
+                                channel=resolve_egress_channel(identity, request))
         return {"updates": updates, "count": len(updates), "compatibility": "v7-on-v8"}
 
     @app.post("/write", status_code=201)
@@ -2913,6 +3151,7 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
 
     @app.get("/core_memory/{agent_id}/inject")
     def core_memory_v7_inject(
+        request: Request,
         agent_id: str,
         max_chars: int = Query(default=2000, ge=64, le=20_000),
         identity: Principal = Depends(scoped("read")),
@@ -2921,7 +3160,11 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
             raise AuthError("core memory is owner-only", 403, "owner_boundary")
         if context.core_memory is None:
             raise HTTPException(503, "CoreMemory projection is not configured")
-        text = context.core_memory.injection_text(agent_id, max_chars)
+        text = context.core_memory.injection_text(
+            agent_id, max_chars, resolve_egress_channel(identity, request),
+            principal_id=identity.principal_id, is_admin=identity.is_admin,
+            roles=identity.roles,
+        )
         return {"agent_id": agent_id, "injection_text": text,
                 "compatibility": "v7-on-v8"}
 

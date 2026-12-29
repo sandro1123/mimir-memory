@@ -6,6 +6,7 @@ import contextlib
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterable
 
 from .schema import get_registered_agents
 from .store import CanonicalStore, ConflictError, NotFoundError, canonical_json, new_id, sha256_text, utc_now
@@ -301,16 +302,52 @@ class CoreMemoryProjector:
             connection.commit()
         return len(rows)
 
-    def injection_text(self, agent_id: str, max_chars: int = 2000) -> str:
+    def injection_text(self, agent_id: str, max_chars: int = 2000,
+                       egress_channel: str | None = None, *,
+                       principal_id: str | None = None, is_admin: bool = False,
+                       roles: Iterable[str] = ()) -> str:
         if max_chars < 64:
             raise CoreMemoryPolicyError("max_chars must be at least 64")
         with contextlib.closing(self.connect()) as connection:
             rows = connection.execute(
-                """SELECT block_name, content FROM projected_core_memory WHERE agent_id=?
+                """SELECT block_name, content, content_hash, fact_id, fact_version, item_id
+                FROM projected_core_memory WHERE agent_id=?
                 ORDER BY CASE block_name WHEN 'user_profile' THEN 1
                 WHEN 'project_context' THEN 2 ELSE 3 END, position, item_id""",
                 (agent_id,),
             ).fetchall()
+        with contextlib.closing(self.store.connect()) as connection:
+            active_items = {
+                row["item_id"] for row in connection.execute(
+                    "SELECT item_id FROM core_memory_items WHERE agent_id=? AND status='active'",
+                    (agent_id,),
+                ).fetchall()
+            }
+        rows = [row for row in rows if row["item_id"] in active_items]
+        from .egress_guard import is_fact_allowed_for_egress
+        visible_rows = []
+        for row in rows:
+            try:
+                fact = self.store.get_fact(row["fact_id"])
+            except NotFoundError:
+                continue
+            if fact["status"] != "active":
+                continue
+            if principal_id is not None and not self.store.can_read(
+                row["fact_id"], principal_id, is_admin=is_admin, roles=set(roles)
+            ):
+                continue
+            if fact["current_version"] != row["fact_version"]:
+                continue
+            if sha256_text(row["content"]) != row["content_hash"]:
+                continue
+            if egress_channel is not None and not is_fact_allowed_for_egress(
+                fact, channel=egress_channel, principal=principal_id,
+                caller_identity=principal_id,
+            ):
+                continue
+            visible_rows.append(row)
+        rows = visible_rows
         lines = [f"=== CoreMemory: {agent_id} ==="]
         grouped = {block: [] for block in CORE_MEMORY_BLOCKS}
         for row in rows:

@@ -6,13 +6,14 @@ import os
 import contextlib
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from .store import CanonicalStore, NotFoundError
 from .relevance import RelevanceGate
 from .schema import DECAY_HALF_LIFE, SUPERSESSION_STATUSES
 from .dedup import jaccard_similarity
+from .egress_guard import DEFAULT_POLICY, EgressPolicy, is_fact_allowed_for_egress
 
 
 class CircuitBreaker:
@@ -107,6 +108,12 @@ class QueryRequest:
     #: (那正是「无状态 agent 只读到错的那条」的修复)。置 True 可把它们一并
     #: 召回,每条附 superseded_by / superseded_at,供人工回溯——取代不是删除。
     include_superseded: bool = False
+    #: Optional stricter filtering. Server policy overrides this flag.
+    use_egress_guard: bool = False
+    #: Channel hint bounded by the authenticated principal.
+    egress_channel: str | None = None
+    #: Resolved identity for policy checks; never populated from the request body.
+    caller_identity: str | None = None
 
 
 # ── 1.0-C3 出口包裹（The Trust Baseline）────────────────────────
@@ -235,8 +242,10 @@ class QueryKernel:
     COOLDOWN_SECONDS = 60.0
 
     def __init__(self, store: CanonicalStore, *, vector=None, fts=None, graph=None,
+                 egress_policy: EgressPolicy = DEFAULT_POLICY,
                  embedder=None, rrf_k: int = 60, cursor_secret: bytes | None = None):
         self.store = store
+        self.egress_policy = egress_policy
         self.vector = vector
         self.fts = fts
         self.graph = graph
@@ -341,7 +350,17 @@ class QueryKernel:
             anchor="closed" if request.use_anchor else "off",
         )
 
+    def _guarded_request(self, request: QueryRequest) -> QueryRequest:
+        channel = self.egress_policy.resolve(
+            request.principal_id, request.egress_channel, opt_in=request.use_egress_guard,
+        )
+        if channel is None:
+            return request
+        return replace(request, use_egress_guard=True, egress_channel=channel,
+                       caller_identity=request.principal_id)
+
     def search(self, request: QueryRequest) -> dict:
+        request = self._guarded_request(request)
         from .recall_trace import RecallStage, RecallTrace
         _t0 = time.monotonic() if request.include_trace else 0.0
         _stages: list = []
@@ -511,6 +530,16 @@ class QueryKernel:
                 filtered["acl"] += 1
                 dropped_items.append({"fact_id": fact_id, "reason": "filtered:acl"})
                 continue
+            if request.use_egress_guard and not is_fact_allowed_for_egress(
+                fact,
+                channel=request.egress_channel,
+                principal=request.principal_id,
+                caller_identity=request.caller_identity,
+            ):
+                # Keep the count aggregate-only; do not expose blocked fact IDs
+                # through the recall explanation trace.
+                filtered["egress"] = filtered.get("egress", 0) + 1
+                continue
             confidence = fact["confidence_score"] if fact["confidence_score"] is not None else 0.5
             decay = self._decay_factor(
                 fact.get("decay_tier"), fact.get("valid_to"), fact.get("updated_at"), fact.get("valid_from"),
@@ -612,6 +641,7 @@ class QueryKernel:
                     principal_id=request.principal_id,
                     offset=0,
                     issued_refs=[r["fact_id"] for r in top_results],
+                    egress_channel=request.egress_channel,
                 )
             }
         # roadmap #14 预算诚实：默认路径也必须显式说明"你比候选少看了多少、
@@ -623,7 +653,14 @@ class QueryKernel:
         returned = len(out_results)
         dropped = max(0, candidates_total - returned)
         drop_reasons: dict = {}
-        if dropped:
+        if request.use_egress_guard:
+            drop_reasons = {reason: n for reason, n in filtered.items() if n}
+            if len(results) > returned:
+                drop_reasons["limit"] = len(results) - returned
+            other = dropped - sum(drop_reasons.values())
+            if other > 0:
+                drop_reasons["other"] = other
+        elif dropped:
             drop_reasons["limit"] = dropped
         budget = {
             "requested": request.limit,
@@ -656,7 +693,9 @@ class QueryKernel:
                 lanes={"profile": self.lane_profile(request).describe()},
                 stages=_stages).to_dict()} if request.include_trace else {}),
             **({"recall_explanation": self._recall_explanation(
-                request, top_results, ranked, filtered, dropped_items)} if request.include_trace else {}),
+                request, top_results, ranked, filtered,
+                None if request.use_egress_guard else dropped_items,
+            )} if request.include_trace else {}),
             "anchor": {"injected": anchor_injected},
             "layers": {"injected": sweep_injected,
                        "l1_dropped": filtered["layer"],
@@ -716,6 +755,7 @@ class QueryKernel:
             self.cursor_secret, cursor, scope=expected_scope,
             principal_id=principal_id,
         )
+        channel = payload.get("egress_channel")
         issued = set(payload.get("issued_refs", []))
         unauthorized = [fid for fid in fact_ids if fid not in issued]
         if unauthorized:
@@ -731,7 +771,7 @@ class QueryKernel:
                 raise CursorError("事实已不可用或当前主体无权读取") from exc
             if fact.get("status") != "active" or not self.store.can_read(
                 fid, principal_id, is_admin=is_admin, roles=roles,
-            ):
+            ) or (channel is not None and not is_fact_allowed_for_egress(fact, channel=channel)):
                 raise CursorError("事实已不可用或当前主体无权读取")
             results.append({
                 "fact_id": fid,
@@ -823,6 +863,7 @@ class QueryKernel:
         """v12 recall funnel trace: candidate pool → gate → Jaccard dedup →
         Chronos decay → top-K. Reports per-stage timing, hits and decay factors."""
         import time as _time
+        request = self._guarded_request(request)
         query = request.text.strip()
         stages = []
 
@@ -931,6 +972,10 @@ class QueryKernel:
                 continue
             if not self.store.can_read(
                 fact_id, request.principal_id, is_admin=request.is_admin, roles=roles
+            ):
+                continue
+            if request.use_egress_guard and not is_fact_allowed_for_egress(
+                fact, channel=request.egress_channel,
             ):
                 continue
             facts[fact_id] = fact

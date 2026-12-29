@@ -76,6 +76,60 @@ class MimirPaths:
 class MimirConfigError(RuntimeError):
     """Raised when required configuration is missing or invalid."""
 
+
+def load_egress_policy(config_file: str | Path | None = None):
+    """Load the optional server-side egress policy from the Mímir YAML config.
+
+    Missing config or section preserves legacy behavior. Present but malformed
+    policy fails startup rather than silently weakening the egress boundary.
+    ``trusted_official`` must not be configured until independent content
+    redaction exists for ``redacted_external`` facts.
+    """
+    from .egress_guard import EgressPolicy
+    import yaml
+
+    if config_file is None:
+        config_file = MimirPaths.from_env().config_file
+    path = Path(config_file)
+    if not path.is_file():
+        return EgressPolicy()
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            body = yaml.safe_load(handle)
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise MimirConfigError(f"cannot load Mímir config: {path}") from exc
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        raise MimirConfigError(f"config file is not a mapping: {path}")
+    if "egress_policy" not in body:
+        return EgressPolicy()
+    section = body["egress_policy"]
+    if not isinstance(section, dict):
+        raise MimirConfigError("egress_policy must be a mapping")
+    enforce_unknown = section.get("enforce_unknown", False)
+    if not isinstance(enforce_unknown, bool):
+        raise MimirConfigError("egress_policy.enforce_unknown must be boolean")
+    channels = section.get("channels", {})
+    if not isinstance(channels, dict):
+        raise MimirConfigError("egress_policy.channels must be a mapping")
+    allowed = {"unknown", "external_thirdparty", "trusted_official", "local_offline"}
+    normalized = {}
+    for principal, channel in channels.items():
+        if not isinstance(principal, str) or not principal.strip():
+            raise MimirConfigError("egress_policy channel keys must be non-empty strings")
+        if not isinstance(channel, str) or channel not in allowed:
+            raise MimirConfigError(
+                f"invalid egress channel for {principal!r}: {channel!r}"
+            )
+        if channel == "trusted_official":
+            raise MimirConfigError(
+                "trusted_official is disabled until independent content redaction is available"
+            )
+        normalized[principal.strip()] = channel
+    return EgressPolicy(channels=normalized, enforce_unknown=enforce_unknown)
+
+
 def require_paths(production: bool = True) -> MimirPaths:
     """Load and validate paths. In production mode, missing required
     variables cause a non-zero exit."""

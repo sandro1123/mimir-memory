@@ -209,9 +209,10 @@ def build_runtime(
     enabled_knowledge_layers: tuple[str, ...] = ("memory", "learning", "wiki"),
 ):
     enabled_knowledge_layers = normalize_knowledge_layers(enabled_knowledge_layers)
-    from .config import load_federation_registry
+    from .config import load_egress_policy, load_federation_registry
     from .schema import load_dynamic_registry
     load_federation_registry(None)
+    egress_policy = load_egress_policy(None)
     # #30: merge roster names persisted by a previous process so an agent
     # onboarded via the API is usable by the worker and survives restarts.
     load_dynamic_registry()
@@ -234,7 +235,8 @@ def build_runtime(
     # projector exceptions were caught and silently dropped. Log them.
     supervisor = ProjectorSupervisor(runners, error_hook=_log_projector_error)
     query = QueryKernel(
-        store, vector=vector_collection, fts=fts, graph=graph, embedder=embedder
+        store, vector=vector_collection, fts=fts, graph=graph, embedder=embedder,
+        egress_policy=egress_policy,
     )
 
     @contextlib.asynccontextmanager
