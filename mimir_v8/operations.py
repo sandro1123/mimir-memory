@@ -287,10 +287,21 @@ def rebuild_sqlite_projections(
         active_facts = int(connection.execute(
             "SELECT COUNT(*) FROM facts WHERE status='active'"
         ).fetchone()[0])
-        active_edges = int(connection.execute(
+        legacy_edges = int(connection.execute(
             """SELECT COUNT(*) FROM relations r JOIN facts f ON f.fact_id=r.source_fact_id
-            WHERE r.status='active' AND f.status='active'"""
+            WHERE r.status='active' AND f.status='active'
+            AND NOT EXISTS (
+                SELECT 1 FROM fact_supersessions s
+                WHERE (r.relation_type='supersedes'
+                       AND s.newer_fact_id=r.source_fact_id AND s.older_fact_id=r.target_id)
+                   OR (r.relation_type='superseded_by'
+                       AND s.older_fact_id=r.source_fact_id AND s.newer_fact_id=r.target_id)
+            )"""
         ).fetchone()[0])
+        authoritative_edges = int(connection.execute(
+            "SELECT COUNT(*) * 2 FROM fact_supersessions WHERE relation='supersede'"
+        ).fetchone()[0])
+        active_edges = legacy_edges + authoritative_edges
         core_rows = connection.execute(
             """SELECT i.fact_id, i.agent_id FROM core_memory_items i
             JOIN facts f ON f.fact_id=i.fact_id

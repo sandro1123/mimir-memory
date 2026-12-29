@@ -498,7 +498,7 @@ class TestM3aConflictResolution(unittest.TestCase):
             # the unrelated fact never becomes a conflict partner
             self.assertNotIn(fids["c"], facts_in)
 
-    def test_resolve_marks_loser_disputed(self):
+    def test_resolve_marks_loser_disputed_and_writes_authoritative_lineage(self):
         with tempfile.TemporaryDirectory() as tmp:
             store, svc, result, fids = self._detect(tmp)
             conflicts = svc.list("open")
@@ -509,6 +509,20 @@ class TestM3aConflictResolution(unittest.TestCase):
             self.assertEqual(outcome["loser_fact_id"], loser)
             self.assertEqual(store.get_fact(loser)["status"], "disputed")
             self.assertEqual(store.get_fact(winner)["status"], "active")
+            with store.connect() as conn:
+                lineage = conn.execute(
+                    "SELECT newer_fact_id, older_fact_id, relation, supersession_event_id "
+                    "FROM fact_supersessions WHERE newer_fact_id=? AND older_fact_id=?",
+                    (winner, loser),
+                ).fetchall()
+                legacy = conn.execute(
+                    "SELECT COUNT(*) FROM relations WHERE relation_type IN ('supersedes','superseded_by') "
+                    "AND ((source_fact_id=? AND target_id=?) OR (source_fact_id=? AND target_id=?))",
+                    (winner, loser, loser, winner),
+                ).fetchone()[0]
+            self.assertEqual(len(lineage), 1)
+            self.assertEqual(lineage[0]["relation"], "supersede")
+            self.assertEqual(legacy, 0)
             # audit event written
             with store.connect() as conn:
                 n = conn.execute(
@@ -517,6 +531,28 @@ class TestM3aConflictResolution(unittest.TestCase):
             self.assertGreaterEqual(n, 1)
             done = svc.list("resolved")
             self.assertEqual(done[0]["loser_fact_id"], loser)
+
+    def test_resolve_fails_closed_if_loser_is_superseded_after_detection(self):
+        from mimir_v8.conflict import ConflictResolutionError
+        with tempfile.TemporaryDirectory() as tmp:
+            store, svc, _, _ = self._detect(tmp)
+            conflict = svc.list("open")[0]
+            loser = conflict["fact_id_b"]
+            replacement = _make_fact(
+                store, "replacement conclusion after conflict detection"
+            )
+            store.supersede_fact(
+                replacement, older_fact_ids=[loser], actor_principal="mentor"
+            )
+
+            with self.assertRaises(ConflictResolutionError):
+                svc.resolve(
+                    conflict["conflict_id"], conflict["fact_id_a"],
+                    reason="stale conflict must not overwrite later lineage",
+                )
+
+            self.assertEqual(store.get_fact(loser)["status"], "superseded")
+            self.assertEqual(svc.list("open")[0]["conflict_id"], conflict["conflict_id"])
 
     def test_resolve_rejects_unknown_winner(self):
         import mimir_v8.conflict as mod

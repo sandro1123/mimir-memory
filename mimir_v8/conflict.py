@@ -186,8 +186,13 @@ class ConflictService:
             loser = connection.execute(
                 "SELECT * FROM facts WHERE fact_id=?", (loser_fact_id,)
             ).fetchone()
-            if loser["status"] == "active":
-                self._mark_disputed(connection, loser, reason, actor_principal, now)
+            if loser["status"] != "active":
+                raise ConflictResolutionError(
+                    f"loser fact {loser_fact_id} is no longer active"
+                )
+            lineage_event_id = self._mark_disputed(
+                connection, loser, reason, actor_principal, now
+            )
             connection.execute(
                 """UPDATE conflict_resolutions
                 SET status='resolved', winner_fact_id=?, loser_fact_id=?,
@@ -196,16 +201,25 @@ class ConflictService:
                 (winner_fact_id, loser_fact_id, reason or None, actor_principal, now,
                  conflict_id),
             )
+            resolved_event_id = new_id()
             connection.execute(
                 """INSERT INTO memory_events(
                     event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
                     actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (new_id(), "conflict", conflict_id, 2, "conflict.resolved",
+                (resolved_event_id, "conflict", conflict_id, 2, "conflict.resolved",
                  actor_principal, new_id(), new_id(), now,
                  (resolved_payload := json.dumps({"winner_fact_id": winner_fact_id,
                              "loser_fact_id": loser_fact_id, "reason": reason})),
                  sha256_text(resolved_payload)),
+            )
+            connection.execute(
+                """INSERT INTO fact_supersessions(
+                    newer_fact_id, older_fact_id, relation, reason,
+                    actor_principal, created_at, supersession_event_id
+                ) VALUES(?,?,?,?,?,?,?)""",
+                (winner_fact_id, loser_fact_id, "supersede", reason or None,
+                 actor_principal, now, lineage_event_id or resolved_event_id),
             )
         return {
             "status": "ok", "conflict_id": conflict_id,
@@ -236,6 +250,7 @@ class ConflictService:
     def _mark_disputed(self, connection, loser, reason: str,
                        actor_principal: str, now: str) -> None:
         new_version = int(loser["current_version"]) + 1
+        event_id = new_id()
         connection.execute(
             "UPDATE facts SET status='disputed', current_version=?, updated_at=? WHERE fact_id=?",
             (new_version, now, loser["fact_id"]),
@@ -249,7 +264,7 @@ class ConflictService:
             (loser["fact_id"], new_version, loser["content_hash"],
              json.dumps({"status": "disputed", "reason": reason,
                          "previous_status": loser["status"]}),
-             "dispute", reason, actor_principal, new_id(), now,
+             "dispute", reason, actor_principal, event_id, now,
              _lineage_hash_for_new_version(connection, loser["fact_id"],
                                            new_version)),
         )
@@ -268,7 +283,7 @@ class ConflictService:
                 event_id,aggregate_type,aggregate_id,aggregate_version,event_type,
                 actor_principal,request_id,correlation_id,occurred_at,payload_json,payload_hash
             ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-            (new_id(), "fact", loser["fact_id"], new_version, "fact.conflict_lost",
+            (event_id, "fact", loser["fact_id"], new_version, "fact.conflict_lost",
              actor_principal, new_id(), new_id(), now,
              conflict_payload, sha256_text(conflict_payload)),
         ).lastrowid
@@ -279,3 +294,4 @@ class ConflictService:
                 ) VALUES(?,?,?,?,?)""",
                 (new_id(), event_seq, projector, "pending", now),
             )
+        return event_id

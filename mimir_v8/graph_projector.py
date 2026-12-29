@@ -73,12 +73,58 @@ class GraphProjector:
 
     def apply(self, event: sqlite3.Row, fact: dict) -> None:
         with contextlib.closing(self.store.connect()) as canonical:
-            relations = canonical.execute(
+            relations = [dict(row) for row in canonical.execute(
                 """SELECT relation_id, source_fact_id, target_type, target_id,
                 relation_type, status, valid_from, valid_until
                 FROM relations WHERE source_fact_id=?""",
                 (fact["fact_id"],),
+            ).fetchall()]
+            lineages = canonical.execute(
+                """SELECT newer_fact_id, older_fact_id, created_at
+                FROM fact_supersessions WHERE relation='supersede'
+                AND (newer_fact_id=? OR older_fact_id=?)""",
+                (fact["fact_id"], fact["fact_id"]),
             ).fetchall()
+        lineage_keys = {
+            (source, target, relation_type)
+            for lineage in lineages
+            for source, target, relation_type in (
+                (lineage["newer_fact_id"], lineage["older_fact_id"], "supersedes"),
+                (lineage["older_fact_id"], lineage["newer_fact_id"], "superseded_by"),
+            )
+        }
+        relations = [
+            relation for relation in relations
+            if (relation["source_fact_id"], relation["target_id"],
+                relation["relation_type"]) not in lineage_keys
+        ]
+        lineage_edges = []
+        for lineage in lineages:
+            newer, older, created_at = (
+                lineage["newer_fact_id"], lineage["older_fact_id"], lineage["created_at"]
+            )
+            lineage_edges.extend([
+                {
+                    "relation_id": f"lineage:{newer}:{older}:supersedes",
+                    "source_fact_id": newer,
+                    "target_type": "fact",
+                    "target_id": older,
+                    "relation_type": "supersedes",
+                    "status": "active",
+                    "valid_from": created_at,
+                    "valid_until": "",
+                },
+                {
+                    "relation_id": f"lineage:{newer}:{older}:superseded_by",
+                    "source_fact_id": older,
+                    "target_type": "fact",
+                    "target_id": newer,
+                    "relation_type": "superseded_by",
+                    "status": "active",
+                    "valid_from": created_at,
+                    "valid_until": created_at,
+                },
+            ])
         with contextlib.closing(self.connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -115,10 +161,29 @@ class GraphProjector:
                                     relation_id, source_fact_id, target_type, target_id,
                                     relation_type, status, valid_from, valid_until
                                 ) VALUES(?,?,?,?,?,?,?,?)""",
-                                tuple(relation),
+                                tuple(relation.values()),
                             )
                 else:
                     connection.execute("DELETE FROM fact_nodes WHERE fact_id=?", (fact["fact_id"],))
+                # Authoritative supersessions are projected as their historical
+                # graph edges regardless of the current fact status.
+                for relation in lineage_edges:
+                    # A pre-upgrade graph.db may contain the matching edge
+                    # projected from legacy relations. Remove that projection
+                    # row before replacing it with the authoritative lineage.
+                    connection.execute(
+                        "DELETE FROM graph_edges WHERE source_fact_id=? "
+                        "AND target_id=? AND relation_type=?",
+                        (relation["source_fact_id"], relation["target_id"],
+                         relation["relation_type"]),
+                    )
+                    connection.execute(
+                        """INSERT OR REPLACE INTO graph_edges(
+                            relation_id, source_fact_id, target_type, target_id,
+                            relation_type, status, valid_from, valid_until
+                        ) VALUES(?,?,?,?,?,?,?,?)""",
+                        tuple(relation.values()),
+                    )
                 connection.commit()
             except BaseException:
                 connection.rollback()
