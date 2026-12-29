@@ -174,6 +174,7 @@ class UpdateFactBody(BaseModel):
     valid_from: str | None = None
     valid_to: str | None = None
     decay_tier: str | None = None
+    egress_policy: str | None = None
     change_reason: str = "canonical fact updated through REST API"
     idempotency_key: str | None = None
 
@@ -1832,6 +1833,8 @@ def create_app(context: ServiceContext, *, lifespan=None) -> FastAPI:
     @app.patch("/v8/facts/{fact_id}")
     def update_fact(fact_id: str, body: UpdateFactBody, request: Request,
                     identity: Principal = Depends(scoped("write"))):
+        if body.egress_policy is not None and not identity.is_admin:
+            raise AuthError("egress policy updates require admin", 403, "forbidden")
         load_fact_for(request, identity, fact_id, "write")
         return context.store.update_fact(
             UpdateFact(fact_id=fact_id, **body.model_dump()),

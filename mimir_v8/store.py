@@ -1517,6 +1517,13 @@ class CanonicalStore:
             decay_tier = (
                 cmd.decay_tier if cmd.decay_tier is not None else current["decay_tier"]
             )
+            egress_policy = (
+                cmd.egress_policy
+                if cmd.egress_policy is not None
+                else current["egress_policy"]
+            )
+            if current["sensitivity"] == "restricted" and egress_policy != "local_only":
+                raise ValidationError("restricted facts must use local_only egress")
             content_hash = sha256_text(content)
             changed_fields = [
                 name
@@ -1528,6 +1535,7 @@ class CanonicalStore:
                     ("valid_from", current["valid_from"], valid_from),
                     ("valid_to", current["valid_to"], valid_to),
                     ("decay_tier", current["decay_tier"], decay_tier),
+                    ("egress_policy", current["egress_policy"], egress_policy),
                 )
                 if before != after
             ]
@@ -1541,6 +1549,11 @@ class CanonicalStore:
                 "changed_fields": changed_fields,
                 "content_hash": content_hash,
             }
+            if "egress_policy" in changed_fields:
+                payload.update({
+                    "old_egress_policy": current["egress_policy"],
+                    "new_egress_policy": egress_policy,
+                })
             event_seq = self._insert_event(
                 connection,
                 event_id=event_id,
@@ -1557,7 +1570,7 @@ class CanonicalStore:
             connection.execute(
                 """UPDATE facts SET current_version=?, content=?, summary=?,
                 human_status=?, confidence_score=?, valid_from=?, valid_to=?,
-                decay_tier=?, updated_at=?, content_hash=? WHERE fact_id=?""",
+                decay_tier=?, egress_policy=?, updated_at=?, content_hash=? WHERE fact_id=?""",
                 (
                     new_version,
                     content,
@@ -1567,6 +1580,7 @@ class CanonicalStore:
                     valid_from,
                     valid_to,
                     decay_tier,
+                    egress_policy,
                     now,
                     content_hash,
                     cmd.fact_id,),
@@ -1582,6 +1596,7 @@ class CanonicalStore:
                     "valid_from": valid_from,
                     "valid_to": valid_to,
                     "decay_tier": decay_tier,
+                    "egress_policy": egress_policy,
                     "updated_at": now,
                     "content_hash": content_hash,
                 }
