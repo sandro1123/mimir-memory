@@ -2,7 +2,7 @@
 
 ## 意图与范围
 
-针对外部模型上下文出站，在 `/v8/query` 增加显式 opt-in 的记忆分级过滤，降低 `local_only` 或 `restricted` 事实被送往第三方渠道的风险。保持未启用过滤时现有请求与响应行为不变。仅修改 `/home/sandro1123/mimir-sandbox` 的 `ai-dev-sandbox` 分支；使用本地合成假库、SQLite 内存库或 mock，不连生产 Mímir、不改 Hermes 插件。
+针对外部模型上下文出站，在 `/v8/query` 增加显式 opt-in 的记忆分级过滤，降低 `local_only` 或 `restricted` 事实被送往第三方渠道的风险。保持未启用过滤时现有请求与响应行为不变。仅修改独立开发 worktree 的 feature 分支；使用本地合成假库、SQLite 内存库或 mock，不连生产 Mímir、不改 Hermes 插件。
 
 ## 目标与非目标
 
