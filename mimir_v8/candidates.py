@@ -195,12 +195,16 @@ class CandidateService:
         # silently relaxing or surfacing a raw FK failure at insert time.
         if command.supersedes_fact_id:
             source_fact = connection.execute(
-                """SELECT visibility, sensitivity, egress_policy FROM facts
-                WHERE fact_id=?""", (command.supersedes_fact_id,)
+                """SELECT owner_principal, visibility, sensitivity, egress_policy
+                FROM facts WHERE fact_id=?""", (command.supersedes_fact_id,)
             ).fetchone()
             if not source_fact:
                 raise CandidatePolicyError(
                     "supersedes_fact_id does not exist (lineage fail-closed)"
+                )
+            if source_fact["owner_principal"] != validated_fact.owner_principal:
+                raise CandidatePolicyError(
+                    "supersession must preserve the source fact owner"
                 )
             validated_fact = replace(
                 validated_fact,
@@ -443,77 +447,69 @@ class CandidateService:
                 }
             if candidate["status"] != "approved":
                 raise ConflictError("only approved candidates can be committed")
-        reviewer = str(candidate["reviewed_by"] or "")
-        # audit 2026-09-07 P1-3: a human approval *is* the human review — 262
-        # approved candidates used to land as unreviewed facts, losing the
-        # signal. Only automatic (service:*) approvals leave the fact unreviewed.
-        human_status = "confirmed" if reviewer and not reviewer.startswith("service:") else "unreviewed"
-        result = self.store.create_fact(
-            CreateFact(
-                content=candidate["content"], summary=candidate["summary"],
-                owner_principal=candidate["proposed_owner_principal"],
-                domain=candidate["proposed_domain"], fact_type=candidate["proposed_fact_type"],
-                visibility=candidate["proposed_visibility"],
-                sensitivity=candidate["proposed_sensitivity"],
-                egress_policy=candidate["proposed_egress_policy"],
-                human_status=human_status,
-                confidence_score=candidate["confidence_score"],
-                source_kind="candidate", source_uri=f"mimir-v8://candidate/{candidate_id}",
-                source_hash=candidate["source_hash"], idempotency_key=idempotency_key,
-            ),
-            actor_principal=actor_principal,
-        )
-        with self.store.transaction() as connection:
-            current = connection.execute(
-                "SELECT status, committed_fact_id FROM candidate_facts WHERE candidate_id=?",
-                (candidate_id,),
-            ).fetchone()
-            if current["status"] == "committed":
-                return {
-                    "candidate_id": candidate_id,
-                    "fact_id": current["committed_fact_id"],
-                    "status": "committed",
-                    "idempotent_replay": True,
-                }
+
+            reviewer = str(candidate["reviewed_by"] or "")
+            # Human approval is the human review; service approvals remain unreviewed.
+            human_status = (
+                "confirmed" if reviewer and not reviewer.startswith("service:")
+                else "unreviewed"
+            )
+            result = self.store.create_fact(
+                CreateFact(
+                    content=candidate["content"], summary=candidate["summary"],
+                    owner_principal=candidate["proposed_owner_principal"],
+                    domain=candidate["proposed_domain"],
+                    fact_type=candidate["proposed_fact_type"],
+                    visibility=candidate["proposed_visibility"],
+                    sensitivity=candidate["proposed_sensitivity"],
+                    egress_policy=candidate["proposed_egress_policy"],
+                    human_status=human_status,
+                    confidence_score=candidate["confidence_score"],
+                    source_kind="candidate",
+                    source_uri=f"mimir-v8://candidate/{candidate_id}",
+                    source_hash=candidate["source_hash"],
+                    idempotency_key=idempotency_key,
+                ),
+                actor_principal=actor_principal,
+                connection=connection,
+            )
+            superseded = candidate["supersedes_fact_id"]
+            if superseded:
+                source = connection.execute(
+                    "SELECT owner_principal FROM facts WHERE fact_id=?", (superseded,)
+                ).fetchone()
+                if (not source or
+                        source["owner_principal"] != candidate["proposed_owner_principal"]):
+                    raise CandidatePolicyError(
+                        "supersession source owner changed or mismatched"
+                    )
+                self.store.supersede_fact(
+                    result["fact_id"],
+                    older_fact_ids=[superseded],
+                    relation="supersede",
+                    reason="approved candidate supersession",
+                    actor_principal=actor_principal,
+                    connection=connection,
+                )
+
             now = utc_now()
             event_id = new_id()
             payload = {
                 "candidate_id": candidate_id,
                 "fact_id": result["fact_id"],
                 "fact_event_id": result["event_id"],
-                "supersedes_fact_id": candidate["supersedes_fact_id"],
+                "supersedes_fact_id": superseded,
             }
             self._insert_event(
                 connection, event_id, candidate_id, 3, "candidate.committed",
-                actor_principal, f"candidate-committed:{candidate_id}:{result['fact_id']}", now, payload,
+                actor_principal, f"candidate-committed:{candidate_id}:{result['fact_id']}",
+                now, payload,
             )
             connection.execute(
                 """UPDATE candidate_facts SET status='committed', committed_fact_id=?,
                 updated_at=? WHERE candidate_id=? AND status='approved'""",
                 (result["fact_id"], now, candidate_id),
             )
-            superseded = candidate["supersedes_fact_id"]
-            if superseded:
-                # v13.0 TKG: supersede opens a validity window on the new
-                # relation and closes the reverse edge at the same instant
-                # (valid_from == valid_until == now -> zero-width edge that
-                # never shows as "currently valid", but history sees it).
-                connection.execute(
-                    """INSERT INTO relations(
-                        relation_id, source_fact_id, target_type, target_id, relation_type,
-                        status, created_by, created_at, source_event_id, valid_from, valid_until
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                    (new_id(), result["fact_id"], "fact", superseded, "supersedes",
-                     "active", actor_principal, now, event_id, now, ""),
-                )
-                connection.execute(
-                    """INSERT INTO relations(
-                        relation_id, source_fact_id, target_type, target_id, relation_type,
-                        status, created_by, created_at, source_event_id, valid_from, valid_until
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                    (new_id(), superseded, "fact", result["fact_id"], "superseded_by",
-                     "active", actor_principal, now, event_id, now, now),
-                )
         return {
             "candidate_id": candidate_id,
             "fact_id": result["fact_id"],

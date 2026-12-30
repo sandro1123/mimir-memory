@@ -17,11 +17,13 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mimir_v8.candidates import (
+    CandidatePolicyError,
     CandidateService,
     CreateCandidate,
     ReviewCandidate,
@@ -86,6 +88,97 @@ class TKGFixture:
         return old_id, committed["fact_id"], committed["committed_at"]
 
 
+class TestCandidateAuthoritativeSupersession(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.fx = TKGFixture(Path(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _approved_candidate(self):
+        old_id = _fact(self.fx.store, "old approved candidate target")
+        candidate = self.fx.candidates.create_candidate(
+            CreateCandidate(
+                content="replacement candidate conclusion",
+                summary="replacement conclusion",
+                proposed_owner_principal="mentor",
+                proposed_domain="knowledge",
+                proposed_fact_type="event",
+                proposed_visibility="all",
+                proposed_sensitivity="internal",
+                proposed_egress_policy="local_only",
+                supersedes_fact_id=old_id,
+                idempotency_key="g2-candidate-create",
+            ), actor_principal="mentor",
+        )
+        self.fx.candidates.review_candidate(
+            ReviewCandidate(candidate_id=candidate["candidate_id"], action="approve",
+                            reason="G2 test approval", idempotency_key="g2-review"),
+            reviewer_principal="mentor",
+        )
+        return old_id, candidate["candidate_id"]
+
+    def test_candidate_cannot_supersede_another_owners_fact(self):
+        old_id = _fact(self.fx.store, "jarvis-owned old fact", owner="jarvis")
+        with self.assertRaisesRegex(CandidatePolicyError, "preserve the source fact owner"):
+            self.fx.candidates.create_candidate(
+                CreateCandidate(
+                    content="mentor replacement for jarvis fact",
+                    summary="cross-owner replacement",
+                    proposed_owner_principal="mentor",
+                    proposed_domain="knowledge",
+                    proposed_fact_type="event",
+                    proposed_visibility="all",
+                    proposed_sensitivity="internal",
+                    proposed_egress_policy="local_only",
+                    supersedes_fact_id=old_id,
+                    idempotency_key="g2-cross-owner",
+                ),
+                actor_principal="mentor",
+            )
+        self.assertEqual(self.fx.store.get_fact(old_id)["status"], "active")
+        self.assertEqual(self.fx.store.counts()["facts"], 1)
+
+    def test_commit_approved_writes_authoritative_lineage_without_legacy_relations(self):
+        import contextlib
+        old_id, candidate_id = self._approved_candidate()
+
+        result = self.fx.candidates.commit_approved(candidate_id, "mentor", "g2-commit")
+
+        self.assertEqual(self.fx.store.get_fact(old_id)["status"], "superseded")
+        with contextlib.closing(self.fx.store.connect()) as connection:
+            rows = connection.execute(
+                "SELECT newer_fact_id, older_fact_id, relation FROM fact_supersessions "
+                "WHERE newer_fact_id=? AND older_fact_id=?",
+                (result["fact_id"], old_id),
+            ).fetchall()
+            legacy = connection.execute(
+                "SELECT COUNT(*) FROM relations WHERE relation_type IN ('supersedes','superseded_by') "
+                "AND ((source_fact_id=? AND target_id=?) OR (source_fact_id=? AND target_id=?))",
+                (result["fact_id"], old_id, old_id, result["fact_id"]),
+            ).fetchone()[0]
+        self.assertEqual([(row["relation"], row["newer_fact_id"], row["older_fact_id"])
+                          for row in rows], [("supersede", result["fact_id"], old_id)])
+        self.assertEqual(legacy, 0)
+
+    def test_supersede_failure_rolls_back_new_fact_and_candidate_commit(self):
+        old_id, candidate_id = self._approved_candidate()
+        before = self.fx.store.counts()
+        with patch.object(self.fx.store, "supersede_fact",
+                          side_effect=RuntimeError("injected lineage failure")):
+            with self.assertRaisesRegex(RuntimeError, "injected lineage failure"):
+                self.fx.candidates.commit_approved(candidate_id, "mentor", "g2-fail")
+
+        self.assertEqual(self.fx.store.get_fact(old_id)["status"], "active")
+        self.assertEqual(self.fx.store.counts()["facts"], before["facts"])
+        with self.fx.store.connect() as connection:
+            status = connection.execute(
+                "SELECT status FROM candidate_facts WHERE candidate_id=?", (candidate_id,)
+            ).fetchone()[0]
+        self.assertEqual(status, "approved")
+
+
 class TestTemporalRelations(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -109,23 +202,65 @@ class TestTemporalRelations(unittest.TestCase):
         self.assertIn("valid_from", columns)
         self.assertIn("valid_until", columns)
 
-    def test_new_relations_have_time_windows(self):
+    def test_candidate_supersession_is_not_written_to_legacy_relations(self):
         import contextlib
 
         old_id, new_id, ts = self.fx.seed_supersedes()
         with contextlib.closing(self.fx.store.connect()) as connection:
-            rows = connection.execute(
-                "SELECT relation_type, valid_from, valid_until FROM relations"
-                " WHERE source_fact_id IN (?,?) OR target_id IN (?,?)"
-                " ORDER BY relation_type",
-                (new_id, old_id, new_id, old_id),
+            lineage = connection.execute(
+                "SELECT relation, created_at FROM fact_supersessions "
+                "WHERE newer_fact_id=? AND older_fact_id=?",
+                (new_id, old_id),
             ).fetchall()
-        by_type = {row["relation_type"]: row for row in rows}
-        self.assertEqual(by_type["supersedes"]["valid_from"], ts)
-        self.assertEqual(by_type["supersedes"]["valid_until"], "")
-        # the superseded (old) relation gets its window closed
-        self.assertEqual(by_type["superseded_by"]["valid_from"], ts)
-        self.assertEqual(by_type["superseded_by"]["valid_until"], ts)
+            legacy = connection.execute(
+                "SELECT COUNT(*) FROM relations WHERE relation_type IN ('supersedes','superseded_by') "
+                "AND ((source_fact_id=? AND target_id=?) OR (source_fact_id=? AND target_id=?))",
+                (new_id, old_id, old_id, new_id),
+            ).fetchone()[0]
+        self.assertEqual(len(lineage), 1)
+        self.assertEqual(lineage[0]["relation"], "supersede")
+        self.assertTrue(lineage[0]["created_at"])
+        self.assertEqual(legacy, 0)
+
+    def test_authoritative_lineage_replaces_stale_projected_legacy_edges(self):
+        import contextlib
+        from mimir_v8.graph_projector import GraphProjector
+        from mimir_v8.projector import ProjectorRunner
+
+        old_id = _fact(self.fx.store, "legacy old fact")
+        new_id = _fact(self.fx.store, "legacy replacement fact")
+        graph = GraphProjector(self.fx.store, Path(self._tmp.name) / "stale-graph.db")
+        runner = ProjectorRunner(self.fx.store, graph)
+        while runner.run_once(limit=100)["processed"]:
+            pass
+        with contextlib.closing(graph.connect()) as connection:
+            connection.executemany(
+                """INSERT INTO graph_edges(
+                    relation_id, source_fact_id, target_type, target_id,
+                    relation_type, status, valid_from, valid_until
+                ) VALUES(?,?,?,?,?,?,?,?)""",
+                [
+                    ("legacy-forward", new_id, "fact", old_id, "supersedes",
+                     "active", "old-time", ""),
+                    ("legacy-reverse", old_id, "fact", new_id, "superseded_by",
+                     "active", "old-time", "old-time"),
+                ],
+            )
+            connection.commit()
+
+        self.fx.store.supersede_fact(
+            new_id, older_fact_ids=[old_id], actor_principal="mentor"
+        )
+        while runner.run_once(limit=100)["processed"]:
+            pass
+
+        history = graph.history(old_id)
+        self.assertEqual(len(history), 2)
+        self.assertEqual(
+            {edge["relation_type"] for edge in history},
+            {"supersedes", "superseded_by"},
+        )
+        self.assertEqual(graph.counts()["edges"], 2)
 
     def test_at_timestamp_sees_pre_supersede_state(self):
         old_id, new_id, ts = self.fx.seed_supersedes()
