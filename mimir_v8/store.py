@@ -2071,8 +2071,10 @@ class CanonicalStore:
             })
         return applied
 
-    def superseded_by(self, fact_id: str) -> list[dict]:
-        """issue #44:这条事实被谁取代过(检索侧解释用)。"""
+    def superseded_by(self, fact_id: str, *, principal_id: str | None = None,
+                      is_admin: bool = False, roles: set[str] | None = None,
+                      egress_channel: str | None = None) -> list[dict]:
+        """Return replacement lineage, hiding targets unreadable to the caller."""
         with contextlib.closing(self.connect()) as connection:
             rows = connection.execute(
                 """SELECT newer_fact_id, relation, reason, actor_principal, created_at
@@ -2080,7 +2082,54 @@ class CanonicalStore:
                 ORDER BY created_at""",
                 (fact_id,),
             ).fetchall()
-        return [dict(row) for row in rows]
+            authoritative = [dict(row) for row in rows]
+            authoritative_ids = {row["newer_fact_id"] for row in authoritative}
+            legacy = connection.execute(
+                """SELECT source_fact_id AS older_fact_id, target_id AS newer_fact_id,
+                created_by AS actor_principal, created_at
+                FROM relations
+                WHERE source_fact_id=? AND target_type='fact' AND relation_type='superseded_by'
+                UNION ALL
+                SELECT target_id AS older_fact_id, source_fact_id AS newer_fact_id,
+                created_by AS actor_principal, created_at
+                FROM relations
+                WHERE target_id=? AND target_type='fact' AND relation_type='supersedes'
+                ORDER BY created_at""",
+                (fact_id, fact_id),
+            ).fetchall()
+        for row in legacy:
+            if row["newer_fact_id"] not in authoritative_ids:
+                authoritative.append({
+                    "newer_fact_id": row["newer_fact_id"],
+                    "relation": "supersede",
+                    "reason": None,
+                    "actor_principal": row["actor_principal"],
+                    "created_at": row["created_at"],
+                })
+                authoritative_ids.add(row["newer_fact_id"])
+        if principal_id is not None:
+            from .egress_guard import is_fact_allowed_for_egress
+
+            visible = []
+            for row in authoritative:
+                newer_fact_id = row["newer_fact_id"]
+                if not self.can_read(
+                    newer_fact_id, principal_id,
+                    is_admin=is_admin, roles=roles,
+                ):
+                    continue
+                if egress_channel is not None:
+                    try:
+                        newer_fact = self.get_fact(newer_fact_id)
+                    except NotFoundError:
+                        continue
+                    if not is_fact_allowed_for_egress(
+                        newer_fact, channel=egress_channel, principal=principal_id
+                    ):
+                        continue
+                visible.append(row)
+            authoritative = visible
+        return sorted(authoritative, key=lambda row: row["created_at"] or "")
 
     @staticmethod
     def _idempotent_result(

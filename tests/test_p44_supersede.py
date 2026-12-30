@@ -251,6 +251,119 @@ class TestSupersedeRetrieval(unittest.TestCase):
         self.assertIn(new["fact_id"], hits)
         self.assertNotIn(old["fact_id"], hits)
 
+    def test_include_superseded_reads_historical_legacy_relations(self):
+        old = self.fx.make_fact(
+            key="legacy-old", content="legacy old record about zen tool calls")
+        new = self.fx.make_fact(
+            key="legacy-new", content="legacy replacement record about zen tool calls")
+        with self.fx.store.transaction() as connection:
+            connection.execute(
+                """UPDATE facts SET status='superseded', current_version=2 WHERE fact_id=?""",
+                (old["fact_id"],),
+            )
+            connection.execute(
+                """INSERT INTO relations(
+                    relation_id, source_fact_id, target_type, target_id, relation_type,
+                    status, created_by, created_at, source_event_id, valid_from, valid_until
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                ("legacy-old-link", old["fact_id"], "fact", new["fact_id"],
+                 "superseded_by", "active", "mentor", "2026-12-01T00:00:00+00:00",
+                 "legacy-event", "2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00+00:00"),
+            )
+
+        payload = self._search(include_superseded=True)
+        rows = {row["fact_id"]: row for row in payload["results"]}
+        self.assertIn(old["fact_id"], rows)
+        self.assertEqual(rows[old["fact_id"]]["superseded_by"], [new["fact_id"]])
+
+    def test_channel_hint_without_egress_guard_does_not_filter_lineage(self):
+        old = self.fx.make_fact(
+            owner="heimdallr", key="hint-old", content="visible old record about zen")
+        newer = self.fx.make_fact(
+            owner="heimdallr", key="hint-new", content="replacement record about zen")
+        from mimir_v8.egress_guard import EgressPolicy
+        self.fx.query.egress_policy = EgressPolicy(
+            channels={"mentor": "external_thirdparty"}
+        )
+        with self.fx.store.transaction() as connection:
+            connection.execute(
+                "UPDATE facts SET status='superseded', current_version=2, "
+                "egress_policy='external_allowed' WHERE fact_id=?",
+                (old["fact_id"],),
+            )
+            connection.execute(
+                "UPDATE facts SET egress_policy='local_only' WHERE fact_id=?",
+                (newer["fact_id"],),
+            )
+            connection.execute(
+                """INSERT INTO relations(
+                    relation_id, source_fact_id, target_type, target_id, relation_type,
+                    status, created_by, created_at, source_event_id, valid_from, valid_until
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                ("hint-legacy-link", old["fact_id"], "fact", newer["fact_id"],
+                 "superseded_by", "active", "mentor", "2026-12-01T00:00:00+00:00",
+                 "legacy-event", "2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00+00:00"),
+            )
+
+        self.assertEqual(
+            [row["newer_fact_id"] for row in self.fx.store.superseded_by(
+                old["fact_id"], principal_id="mentor", egress_channel=None
+            )],
+            [newer["fact_id"]],
+        )
+        payload = self.fx.query.search(QueryRequest(
+            text="zen models tool names",
+            principal_id="heimdallr",
+            include_superseded=True,
+            use_egress_guard=False,
+            egress_channel="external_thirdparty",
+            use_vector=False,
+            use_graph=False,
+            use_anchor=False,
+        ))
+        rows = {row["fact_id"]: row for row in payload["results"]}
+        self.assertIn(old["fact_id"], rows)
+        self.assertEqual(
+            rows[old["fact_id"]]["superseded_by"], [newer["fact_id"]], payload
+        )
+
+    def test_superseded_by_hides_unreadable_replacement_ids(self):
+        old = self.fx.make_fact(
+            owner="mentor", key="privacy-old", content="visible old record about zen")
+        newer = self.fx.make_fact(
+            owner="mentor", key="privacy-new", content="private replacement about zen")
+        from mimir_v8.egress_guard import EgressPolicy
+        self.fx.query.egress_policy = EgressPolicy(
+            channels={"mentor": "external_thirdparty"}
+        )
+        with self.fx.store.transaction() as connection:
+            connection.execute(
+                "UPDATE facts SET status='superseded', current_version=2, "
+                "egress_policy='external_allowed' WHERE fact_id=?",
+                (old["fact_id"],),
+            )
+            connection.execute(
+                "UPDATE facts SET egress_policy='local_only' WHERE fact_id=?",
+                (newer["fact_id"],),
+            )
+            connection.execute(
+                """INSERT INTO relations(
+                    relation_id, source_fact_id, target_type, target_id, relation_type,
+                    status, created_by, created_at, source_event_id, valid_from, valid_until
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                ("privacy-legacy-link", old["fact_id"], "fact", newer["fact_id"],
+                 "superseded_by", "active", "admin", "2026-12-01T00:00:00+00:00",
+                 "legacy-event", "2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00+00:00"),
+            )
+
+        payload = self._search(
+            include_superseded=True, use_egress_guard=True,
+            egress_channel="external_thirdparty",
+        )
+        rows = {row["fact_id"]: row for row in payload["results"]}
+        self.assertIn(old["fact_id"], rows)
+        self.assertEqual(rows[old["fact_id"]]["superseded_by"], [])
+
     def test_include_superseded_brings_it_back_with_the_edge(self):
         old = self.fx.make_fact(
             key="old", content="zen models truncate tool names and are unusable as agents")
