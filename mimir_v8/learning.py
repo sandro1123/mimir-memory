@@ -302,6 +302,15 @@ class LearningService:
             CreateCandidate(content=result.text, summary=summary, proposed_owner_principal=owner_principal, proposed_domain=domain, proposed_fact_type=fact_type, source_id=source_id, source_hash=self._source_hash(source_id), proposed_visibility="owner_only", proposed_egress_policy="local_only", uncertainty_reasons=("explicit_memory_requires_review",), idempotency_key=f"{idempotency_key}:candidate"),
             actor_principal,
         )
+        from .shadow_decision import record_best_effort
+        record_best_effort(
+            self.store,
+            source_id=source_id,
+            actor_principal=actor_principal,
+            owner_principal=owner_principal,
+            domain=domain,
+            content=result.text,
+        )
         return {**candidate, "source_id": source_id, "redaction_applied": result.redacted, "redaction_rules": result.rules, "retention_class": retention_class}
 
     def forget(self, fact_id: str, expected_version: int, reason: str, actor_principal: str, idempotency_key: str) -> dict:
