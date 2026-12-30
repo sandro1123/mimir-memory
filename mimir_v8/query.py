@@ -565,7 +565,13 @@ class QueryKernel:
                 # the reader knows which record replaced it instead of having
                 # to guess from ordering.
                 "superseded_by": (
-                    [row["newer_fact_id"] for row in self.store.superseded_by(fact_id)]
+                    [row["newer_fact_id"] for row in self.store.superseded_by(
+                        fact_id, principal_id=request.principal_id,
+                        is_admin=request.is_admin, roles=roles,
+                        egress_channel=(
+                            request.egress_channel if request.use_egress_guard else None
+                        ),
+                    )]
                     if fact["status"] in SUPERSESSION_STATUSES else []
                 ),
                 "score": round(final, 8),
