@@ -6,7 +6,18 @@
 
 ---
 
-## v1.11.1 — 2026-12-29 · Shield · 安全护盾（发布准备中）
+## v1.12.0 — 计划中 · Lineage & Shadow · 谱系与影子决策
+
+**发布准备稿 / Release-preparation draft** · Schema 21，无迁移；尚未打 tag 或创建 GitHub Release。
+
+- **G2 / A02 / A03 谱系归一**（#139、#140）：运行时取代链以 `fact_supersessions` 为权威来源；旧 relations 仅保留历史读取兼容与一次性导入，不新增运行时写入。
+- **A04 写入决策影子模式**（#141、#142）：显式 `remember()` 可选记录 ADD / UPDATE / DELETE / NOOP 建议，另有只读报告与人工审核结果对照。功能默认关闭，不改变候选审批或事实写入，不能据此宣称影子准确率已达标，也不启用自动决策。
+- **B02 判重离线试评**（#143）：固定 30 条合成样例中，预筛对 20 条可判样例覆盖 5 条（25%），5 条均正确，其余弃权。该试评不是实际流量成本证据，未接入候选或审核写入路径。
+- **版本边界**：M4 自动捕获仍暂停；无生产数据变更、无 schema 迁移、无自动批准/拒绝/删除。
+
+---
+
+## v1.11.1 — 2026-12-29 · Shield · 安全护盾（已发布）
 
 **安全收口版 / Security closeout release** · Schema 21，无迁移。
 
@@ -16,13 +27,13 @@
 - **生产运维数据**：M3 已通过正式 API 将 28 条非敏感技术事实分级为 `external_allowed`；这是生产数据操作，不属于代码仓变更。
 - **M4 边界**：自动捕获 hook 仍暂停，本版不恢复 M4，不修改 hook、settings 或 pause 标记。
 
-> **运维侧 / Operations**：生产 M3 热修已由独立运维流程部署并验收；正式发布仍需 CI、主人批准、tag、GitHub Release 和按 `docs/ops/RELEASE.md` 重新走发布门禁。生产配置与白名单数据不随代码仓发布。
+> **运维侧 / Operations**：生产 M3 热修已由独立运维流程部署并验收；`v1.11.1` tag 与 GitHub Release 于 2026-12-29 发布。部署是独立授权操作；生产配置与白名单数据不随代码仓发布。
 
 ---
 
 ## v1.11.0 — 2026-12-28 · Shield · 安全护盾
 
-**安全加固版 / Security hardening release** · Schema 21，无迁移。落地 1.11.0 安全主线 G01、G03（含默认 v2 fail-closed）、G06、H08、H10；K01–K04 运维面板顺延至 1.12.0。生产仍为 1.10.1，本版部署需单独按发版流程授权执行。
+**安全加固版 / Security hardening release** · Schema 21，无迁移。落地 1.11.0 安全主线 G01、G03（含默认 v2 fail-closed）、G06、H08、H10；K01/K04 已顺延至 1.13.0，K02/K03 另行排期。生产仍为 1.10.1，本版部署需单独按发版流程授权执行。
 
 **已知问题与边界 / Known issues and boundaries**：
 - **联邦默认收紧到 v2**：`FederationService.register_peer` 与 `export_events` 默认拒绝旧 v1 共享密钥路径；过渡期未迁移 peer 须显式传 `allow_legacy_v1=True`（或脚本加 `--legacy-v1`），否则报错。旧 v1 入站 `ingest_envelope` 仍兼容并记 WARNING 降级日志；v1 硬截止时间与逐事件签名留待后续 G3 安全门终检。
