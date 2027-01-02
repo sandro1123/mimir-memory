@@ -29,7 +29,7 @@ Mímir 从第一天起就是反着设计的——**每一条记忆都要过审�
 | **会话钩子与热度 (1.8.0)** | SessionStart/SessionEnd 钩子自动捕获会话为 STM 候选（治理评审后才入库）、adapter/source 注册表声明式接入、search_feedback 热度信号参与召回排序 |
 | **Obsidian 知识库桥 (1.7.0)** | 经四道准入闸的实体事实可发布为库内「机器卡片」（Markdown + YAML Frontmatter），写前写后各一次 Git 快照；只写专属卡片目录，绝不改人类手写文字 |
 
-> **当前代码版本：`1.12.0 — Lineage & Shadow（谱系与影子决策）`**（发布准备中，尚未打 tag 或创建 GitHub Release；不代表生产已升级）
+> **当前代码版本：`1.12.0 — Lineage & Shadow（谱系与影子决策）`**（Release candidate；tag/Release 尚待创建，不代表生产已升级）
 >
 > 本版本以 `fact_supersessions` 统一运行时谱系，并加入默认关闭的 A04 shadow-only 写入建议与只读评估报告，以及 B02 合成离线判重试评。Schema 保持 21、无迁移；B02 不接入运行路径，A04 不执行自动审批或事实变更，M4 自动捕获仍暂停。
 >
