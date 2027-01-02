@@ -73,6 +73,7 @@ CODENAMES = {
     "1.10.1": "Visible · 可见（阶段收口）",
     "1.11.0": "Shield · 安全护盾",
     "1.11.1": "Shield · 安全护盾",
+    "1.12.0": "Lineage & Shadow · 谱系与影子决策",
 }
 CODENAME_FALLBACK = "未登记（版本代号表缺此号）"
 
