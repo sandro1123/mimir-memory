@@ -27,9 +27,9 @@ Mímir is designed the other way around — **every memory is reviewed, audited,
 | **Honest Telemetry & Budget Honesty** | Queries carry `recall_verdict ∈ {found, not_found, degraded}`; Token overages explicitly enumerate dropped items (no fake stubs). |
 | **Obsidian Vault Bridge (1.7.0)** | Facts that pass a four-gate admission check can be published as machine-owned cards (Markdown + YAML frontmatter) with a Git snapshot before and after each write; only a dedicated card folder is written, human-authored text is never touched. |
 
-> **Current Code Version: `1.11.1 — Shield`** (release preparation, tag not yet created; `v1.11.0` is the merged security baseline, while `v1.11.1` closes the egress and admin policy-management work)
+> **Current Code Version: `1.12.0 — Lineage & Shadow`** (release preparation; no tag or GitHub Release yet; this does not mean production is upgraded)
 >
-> This release carries forward the 1.11.0 security hardening and closes the egress boundary: principal-bound third-party filtering, fail-closed pending recall, and an admin-only `egress_policy` update API with audited old/new values. Schema stays 21 with no migration; M4 automatic capture remains paused. The code version does not establish that production has been upgraded.
+> This release makes `fact_supersessions` authoritative for runtime lineage, adds default-off A04 shadow-only write suggestions with a read-only report, and includes B02 synthetic offline dedup evaluation. Schema stays 21 with no migration; B02 is not connected to runtime, A04 makes no automatic approvals or fact changes, and M4 automatic capture remains paused.
 >
 > Full 2.0 design specification: [`docs/superpowers/specs/2026-10-26-mimir-2.0-unified-brain-design.md`](docs/superpowers/specs/2026-10-26-mimir-2.0-unified-brain-design.md).
 
