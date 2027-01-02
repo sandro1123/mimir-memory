@@ -6,9 +6,9 @@
 
 ---
 
-## v1.12.0 — 计划中 · Lineage & Shadow · 谱系与影子决策
+## v1.12.0 — 2027-01-03 · Lineage & Shadow · 谱系与影子决策
 
-**发布准备稿 / Release-preparation draft** · Schema 21，无迁移；尚未打 tag 或创建 GitHub Release。
+**Release candidate · tag/release pending** · Schema 21，无迁移。
 
 - **G2 / A02 / A03 谱系归一**（#139、#140）：运行时取代链以 `fact_supersessions` 为权威来源；旧 relations 仅保留历史读取兼容与一次性导入，不新增运行时写入。
 - **A04 写入决策影子模式**（#141、#142）：显式 `remember()` 可选记录 ADD / UPDATE / DELETE / NOOP 建议，另有只读报告与人工审核结果对照。功能默认关闭，不改变候选审批或事实写入，不能据此宣称影子准确率已达标，也不启用自动决策。
